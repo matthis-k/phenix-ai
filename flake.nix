@@ -233,6 +233,9 @@
           pkgs.rustc
           pkgs.rustfmt
           pkgs.clippy
+          pkgs.pkg-config
+          pkgs.curl
+          pkgs.zlib
           pkgs.binutils
           pkgs.lld
         ];

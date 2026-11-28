@@ -118,6 +118,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep locked resolution mandatory; print Cargo's own repair diff
+          # on failure rather than silently rewriting the candidate.
+          if ! nix develop --command env -u RUSTFLAGS cargo metadata --locked --format-version 1 > /dev/null; then
+            nix develop --command env -u RUSTFLAGS cargo metadata --format-version 1 > /dev/null || true
+            git diff -- Cargo.lock | tee artifacts/lockfile-diff.patch
+            git restore -- Cargo.lock
+            exit 1
+          fi
           nix develop --command env -u RUSTFLAGS cargo fmt -p phenix-kernel -- --check
           nix develop --command env -u RUSTFLAGS cargo clippy \
             -p phenix-graph -p phenix-kernel --lib --locked --no-deps -- -D warnings
