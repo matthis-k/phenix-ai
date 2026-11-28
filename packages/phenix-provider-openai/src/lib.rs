@@ -153,12 +153,7 @@ impl Handler for Body {
 
 // Only the fixed HTTPS endpoint is reachable from the public provider.
 // The endpoint parameter allows a private loopback transport test.
-fn post(
-    endpoint: &str,
-    key: &str,
-    body: &[u8],
-    limits: Limits,
-) -> Result<Vec<u8>, Failure> {
+fn post(endpoint: &str, key: &str, body: &[u8], limits: Limits) -> Result<Vec<u8>, Failure> {
     let mut handle = Easy2::new(Body {
         bytes: Vec::new(),
         limit: limits.response_bytes,
@@ -224,8 +219,7 @@ fn decode(bytes: &[u8]) -> Result<(String, ProviderStatus), Failure> {
     let usage = response["usage"].as_object().map(|_| Usage {
         input_tokens: response["usage"]["prompt_tokens"].as_u64(),
         output_tokens: response["usage"]["completion_tokens"].as_u64(),
-        cached_input_tokens: response["usage"]["prompt_tokens_details"]["cached_tokens"]
-            .as_u64(),
+        cached_input_tokens: response["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64(),
         reasoning_tokens: response["usage"]["completion_tokens_details"]["reasoning_tokens"]
             .as_u64(),
     });
