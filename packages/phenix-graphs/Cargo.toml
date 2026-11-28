@@ -1,0 +1,16 @@
+[package]
+name = "phenix-graph"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["derive"]
+derive = ["dep:phenix_port_args_derive"]
+
+[dependencies]
+phenix-schema = { path = "../phenix-schema" }
+phenix_port_args_derive = { path = "port-args-derive", optional = true }
+
+[[bench]]
+name = "native_fbp"
+harness = false
