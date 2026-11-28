@@ -237,10 +237,8 @@ impl Conversation {
                             assistant.push_str(text);
                         }
                     }
-                    AgentEvent::ToolRequested(call) => {
-                        if account(call.encode().len()) {
-                            requested.push((assistant.len() as u64, call.clone()));
-                        }
+                    AgentEvent::ToolRequested(call) if account(call.encode().len()) => {
+                        requested.push((assistant.len() as u64, call.clone()));
                     }
                     _ => {}
                 }
