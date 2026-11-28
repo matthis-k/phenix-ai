@@ -256,7 +256,10 @@ impl Conversation {
                     ToolOutcome::Failed { output, reason } => (output, Some(reason)),
                 };
                 if account(
-                    output.encode().len().saturating_add(failure.map_or(0, String::len)),
+                    output
+                        .encode()
+                        .len()
+                        .saturating_add(failure.map_or(0, String::len)),
                 ) {
                     completed.push((
                         result.invocation().call().clone(),
