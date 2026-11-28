@@ -214,6 +214,16 @@ name = "phenix-plugin"
 version = "0.1.0"
 
 [[package]]
+name = "phenix-provider-json"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-graph",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phenix-provider-openai"
 version = "0.1.0"
 dependencies = [

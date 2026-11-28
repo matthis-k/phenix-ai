@@ -11,6 +11,7 @@ members = [
   "packages/phenix-kernel",
   "packages/phenix-agent",
   "packages/phenix-provider-openai",
+  "packages/phenix-provider-json",
 ]
 
 [profile.release]
