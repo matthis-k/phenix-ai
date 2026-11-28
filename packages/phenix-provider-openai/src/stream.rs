@@ -1,5 +1,5 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
-use crate::{Limits, fail};
+use crate::{Limits, fail, tools::{Exchange, WireCall}};
 use curl::easy::{Easy2, Handler, List, WriteError};
 use phenix_agent::model::{
     ModelOutput, ModelStream,
@@ -24,6 +24,7 @@ pub(crate) fn start(
     key: Arc<Zeroizing<String>>,
     body: Vec<u8>,
     limits: Limits,
+    exchange: Arc<Exchange>,
 ) -> Result<ModelStream, Failure> {
     let (sender, receiver) = sync_channel(8);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -43,9 +44,13 @@ pub(crate) fn start(
                 worker_cancelled,
             );
             match result {
-                Ok(status) => {
-                    if sender.send(Ok(ModelOutput::Status(status))).is_ok() {
-                        let _ = sender.send(Ok(ModelOutput::Complete));
+                Ok(completed) => {
+                    let terminal = match completed.call {
+                        Some(call) => exchange.accept(call, completed.text).map(ModelOutput::Tool),
+                        None => Ok(ModelOutput::Complete),
+                    };
+                    if sender.send(Ok(ModelOutput::Status(completed.status))).is_ok() {
+                        let _ = sender.send(terminal);
                     }
                 }
                 Err(error) => {
@@ -82,7 +87,7 @@ impl Iterator for Stream {
             .expect("live receiver")
             .recv()
             .unwrap_or_else(|_| Err(fail("OpenAI stream worker ended without completion")));
-        self.terminal = matches!(&item, Ok(ModelOutput::Complete) | Err(_));
+        self.terminal = matches!(&item, Ok(ModelOutput::Complete | ModelOutput::Tool(_)) | Err(_));
         Some(item)
     }
 }
@@ -103,6 +108,8 @@ struct Decoder {
     utf8_tail: Vec<u8>,
     remaining: usize,
     stopped: bool,
+    call: Option<WireCall>,
+    text: String,
     done: bool,
     usage: Option<Usage>,
 }
@@ -114,6 +121,8 @@ impl Decoder {
             utf8_tail: Vec::new(),
             remaining: limit,
             stopped: false,
+            call: None,
+            text: String::new(),
             done: false,
             usage: None,
         }
@@ -143,6 +152,7 @@ impl Decoder {
         }
         while let Some(event) = self.parser.next_event() {
             if let Some(text) = self.frame(&event.data)? {
+                self.text.push_str(&text);
                 emit(text)?;
             }
         }
@@ -190,7 +200,7 @@ impl Decoder {
             || delta
                 .get("role")
                 .is_some_and(|role| role.as_str() != Some("assistant"))
-            || ["tool_calls", "function_call", "refusal", "audio"]
+            || ["function_call", "refusal", "audio"]
                 .iter()
                 .any(|key| !delta[*key].is_null())
         {
@@ -202,23 +212,66 @@ impl Decoder {
             Value::String(text) => Some(text.clone()),
             _ => return Err(fail("invalid OpenAI text delta")),
         };
+        if let Some(calls) = delta.get("tool_calls").filter(|value| !value.is_null()) {
+            let calls = calls
+                .as_array()
+                .filter(|calls| calls.len() == 1)
+                .ok_or_else(|| fail("expected one sequential OpenAI tool call"))?;
+            let call = &calls[0];
+            if call["index"].as_u64() != Some(0)
+                || call.get("type").is_some_and(|value| value.as_str() != Some("function"))
+                || !call["function"].is_object()
+            {
+                return Err(fail("invalid OpenAI tool call fragment"));
+            }
+            let pending = self.call.get_or_insert_with(WireCall::default);
+            append_fragment(&mut pending.id, &call["id"])?;
+            append_fragment(&mut pending.name, &call["function"]["name"])?;
+            append_fragment(&mut pending.arguments, &call["function"]["arguments"])?;
+        }
         match &choice["finish_reason"] {
             Value::Null => {}
-            Value::String(reason) if reason == "stop" => self.stopped = true,
+            Value::String(reason) if reason == "stop" && self.call.is_none() => {
+                self.stopped = true;
+            }
+            Value::String(reason) if reason == "tool_calls" && self.call.is_some() => {
+                self.stopped = true;
+            }
             _ => return Err(fail("unsupported or incomplete OpenAI response")),
         }
         Ok(text)
     }
 
-    fn finish(&mut self) -> Result<ProviderStatus, Failure> {
+    fn finish(&mut self) -> Result<Completed, Failure> {
         self.parser.finish();
         if !self.utf8_tail.is_empty() || !self.done || self.parser.next_event().is_some() {
             return Err(fail("incomplete OpenAI event stream"));
         }
-        Ok(ProviderStatus {
-            usage: self.usage.take(),
-            ..Default::default()
+        Ok(Completed {
+            status: ProviderStatus {
+                usage: self.usage.take(),
+                ..Default::default()
+            },
+            call: self.call.take(),
+            text: std::mem::take(&mut self.text),
         })
+    }
+}
+
+struct Completed {
+    status: ProviderStatus,
+    call: Option<WireCall>,
+    text: String,
+}
+
+fn append_fragment(target: &mut String, fragment: &Value) -> Result<(), Failure> {
+    match fragment {
+        Value::Null => Ok(()),
+        Value::String(text) => {
+            target.push_str(text);
+            Ok(())
+        }
+        _ => Err(fail("invalid OpenAI tool call fragment")),
     }
 }
 
@@ -289,7 +342,7 @@ fn run(
     limits: Limits,
     sender: SyncSender<Item>,
     cancelled: Arc<AtomicBool>,
-) -> Result<ProviderStatus, Failure> {
+) -> Result<Completed, Failure> {
     let mut handle = Easy2::new(Transfer {
         decoder: Decoder::new(limits.response_bytes),
         sender,
@@ -355,7 +408,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(text, "hé");
-        let usage = decoder.finish().unwrap().usage.unwrap();
+        let usage = decoder.finish().unwrap().status.usage.unwrap();
         assert_eq!(usage.input_tokens, Some(12));
         assert_eq!(usage.output_tokens, Some(3));
         assert_eq!(usage.cached_input_tokens, None);
@@ -429,6 +482,7 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 ..Default::default()
             },
+            Arc::new(Exchange::default()),
         )
         .unwrap();
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));

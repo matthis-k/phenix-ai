@@ -230,6 +230,7 @@ dependencies = [
  "curl",
  "phenix-agent",
  "phenix-graph",
+ "phenix-provider-json",
  "serde_json",
  "sse-parse",
  "zeroize",

@@ -1,6 +1,6 @@
-//! Explicitly configured OpenAI Chat Completions text provider.
+//! Explicitly configured OpenAI Chat Completions provider.
 //! Uses the same ordinary Model contribution as mock providers. No provider
-//! discovery, environment credential fallback, or tool support yet.
+//! discovery or environment credential fallback.
 
 use phenix_agent::{
     ModelInput,
@@ -10,11 +10,13 @@ use phenix_agent::{
     },
 };
 use phenix_graph::Failure;
+use phenix_provider_json::Codecs;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
 mod stream;
+mod tools;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 
@@ -43,6 +45,7 @@ pub fn provider(
     model: impl Into<String>,
     context: impl Into<ContextSource>,
     key: Zeroizing<String>,
+    codecs: Codecs,
     limits: Limits,
 ) -> Result<Model, Failure> {
     let model = model.into();
@@ -56,25 +59,29 @@ pub fn provider(
     {
         return Err(fail("invalid OpenAI model configuration"));
     }
-    let backend = Backend {
-        key: Arc::new(key),
-        limits,
-    };
+    let key = Arc::new(key);
     Ok(Model::new(
         "openai-model",
         ModelProfile::new("openai", model)
             .capability("text")
             .capability("streaming")
+            .capability("tools")
             .capability("usage"),
         context,
-        move || backend.clone(),
+        move || Backend {
+            key: key.clone(),
+            limits,
+            codecs: codecs.clone(),
+            turn: None,
+        },
     ))
 }
 
-#[derive(Clone)]
 struct Backend {
     key: Arc<Zeroizing<String>>,
     limits: Limits,
+    codecs: Codecs,
+    turn: Option<tools::Turn>,
 }
 
 impl ModelBackend for Backend {
@@ -84,41 +91,45 @@ impl ModelBackend for Backend {
         profile: &ModelProfile,
         context: &ModelContext,
     ) -> Result<ModelStream, Failure> {
-        let ModelInput::Prompt(prompt) = input else {
-            return Err(fail("OpenAI text provider does not support tool feedback"));
-        };
-        let body = request(&profile.model, &prompt, context, self.limits)?;
-        stream::start(ENDPOINT.into(), self.key.clone(), body, self.limits)
+        match input {
+            ModelInput::Prompt(prompt) => {
+                self.turn = Some(tools::Turn::new(&prompt, context, &self.codecs)?);
+            }
+            ModelInput::ToolResult(result) => {
+                self.turn
+                    .as_mut()
+                    .ok_or_else(|| fail("tool feedback without OpenAI turn"))?
+                    .feedback(&result, &self.codecs)?;
+            }
+        }
+        let turn = self.turn.as_ref().expect("active turn");
+        let body = request(&profile.model, turn, self.limits)?;
+        stream::start(
+            ENDPOINT.into(),
+            self.key.clone(),
+            body,
+            self.limits,
+            turn.exchange.clone(),
+        )
     }
 }
 
-fn request(
-    model: &str,
-    prompt: &str,
-    context: &ModelContext,
-    limits: Limits,
-) -> Result<Vec<u8>, Failure> {
-    let mut messages = Vec::new();
-    for skill in context.skills.values() {
-        messages.push(json!({"role": "system", "content": skill.instructions}));
-    }
-    for turn in &context.history {
-        if !turn.tools.is_empty() {
-            return Err(fail("OpenAI text provider cannot replay tool history"));
-        }
-        messages.push(json!({"role": "user", "content": turn.prompt}));
-        messages.push(json!({"role": "assistant", "content": turn.assistant}));
-    }
-    messages.push(json!({"role": "user", "content": prompt}));
-    let bytes = serde_json::to_vec(&json!({
+fn request(model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+    let mut body = json!({
         "model": model,
-        "messages": messages,
+        "messages": turn.messages,
         "max_completion_tokens": limits.completion_tokens,
         "stream": true,
         "stream_options": {"include_usage": true},
         "n": 1,
-    }))
-    .map_err(|_| fail("OpenAI request serialization failed"))?;
+    });
+    let declarations = turn.exchange.declarations();
+    if !declarations.is_empty() {
+        body["tools"] = json!(declarations);
+        body["parallel_tool_calls"] = json!(false);
+    }
+    let bytes = serde_json::to_vec(&body)
+        .map_err(|_| fail("OpenAI request serialization failed"))?;
     if bytes.len() > limits.request_bytes {
         return Err(fail("OpenAI request exceeds byte limit"));
     }
@@ -145,7 +156,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let bytes = request("example", "second", &context, Limits::default()).unwrap();
+        let turn = tools::Turn::new("second", &context, &Codecs::new()).unwrap();
+        let bytes = request("example", &turn, Limits::default()).unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["model"], "example");
         assert_eq!(body["messages"][0]["content"], "first");
@@ -156,8 +168,7 @@ mod tests {
         assert!(
             request(
                 "example",
-                "second",
-                &context,
+                &turn,
                 Limits {
                     request_bytes: 1,
                     ..Default::default()
