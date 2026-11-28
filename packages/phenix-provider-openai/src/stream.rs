@@ -1,5 +1,8 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
-use crate::{Limits, fail, tools::{Exchange, WireCall}};
+use crate::{
+    Limits, fail,
+    tools::{Exchange, WireCall},
+};
 use curl::easy::{Easy2, Handler, List, WriteError};
 use phenix_agent::model::{
     ModelOutput, ModelStream,
@@ -49,7 +52,10 @@ pub(crate) fn start(
                         Some(call) => exchange.accept(call, completed.text).map(ModelOutput::Tool),
                         None => Ok(ModelOutput::Complete),
                     };
-                    if sender.send(Ok(ModelOutput::Status(completed.status))).is_ok() {
+                    if sender
+                        .send(Ok(ModelOutput::Status(completed.status)))
+                        .is_ok()
+                    {
                         let _ = sender.send(terminal);
                     }
                 }
@@ -87,7 +93,10 @@ impl Iterator for Stream {
             .expect("live receiver")
             .recv()
             .unwrap_or_else(|_| Err(fail("OpenAI stream worker ended without completion")));
-        self.terminal = matches!(&item, Ok(ModelOutput::Complete | ModelOutput::Tool(_)) | Err(_));
+        self.terminal = matches!(
+            &item,
+            Ok(ModelOutput::Complete | ModelOutput::Tool(_)) | Err(_)
+        );
         Some(item)
     }
 }
@@ -219,7 +228,9 @@ impl Decoder {
                 .ok_or_else(|| fail("expected one sequential OpenAI tool call"))?;
             let call = &calls[0];
             if call["index"].as_u64() != Some(0)
-                || call.get("type").is_some_and(|value| value.as_str() != Some("function"))
+                || call
+                    .get("type")
+                    .is_some_and(|value| value.as_str() != Some("function"))
                 || !call["function"].is_object()
             {
                 return Err(fail("invalid OpenAI tool call fragment"));

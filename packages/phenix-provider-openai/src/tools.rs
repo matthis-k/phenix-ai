@@ -1,9 +1,6 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
-use phenix_agent::{
-    ToolCall, ToolOutcome, ToolResult, ToolValue,
-    model::context::ModelContext,
-};
+use phenix_agent::{ToolCall, ToolOutcome, ToolResult, ToolValue, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Binding, Codecs};
 use serde_json::{Value, json};
@@ -240,7 +237,10 @@ mod tests {
         };
         let context = ModelContext {
             tools: BTreeMap::from([
-                ("local".into(), BTreeMap::from([("lookup".into(), descriptor.clone())])),
+                (
+                    "local".into(),
+                    BTreeMap::from([("lookup".into(), descriptor.clone())]),
+                ),
                 ("remote".into(), BTreeMap::from([("lookup".into(), descriptor)])),
             ]),
             ..Default::default()

@@ -18,6 +18,9 @@ use zeroize::Zeroizing;
 mod stream;
 mod tools;
 
+#[cfg(test)]
+mod roundtrip;
+
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +72,7 @@ pub fn provider(
             .capability("usage"),
         context,
         move || Backend {
+            endpoint: ENDPOINT.into(),
             key: key.clone(),
             limits,
             codecs: codecs.clone(),
@@ -78,6 +82,7 @@ pub fn provider(
 }
 
 struct Backend {
+    endpoint: String,
     key: Arc<Zeroizing<String>>,
     limits: Limits,
     codecs: Codecs,
@@ -105,7 +110,7 @@ impl ModelBackend for Backend {
         let turn = self.turn.as_ref().expect("active turn");
         let body = request(&profile.model, turn, self.limits)?;
         stream::start(
-            ENDPOINT.into(),
+            self.endpoint.clone(),
             self.key.clone(),
             body,
             self.limits,
@@ -128,8 +133,8 @@ fn request(model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, F
         body["tools"] = json!(declarations);
         body["parallel_tool_calls"] = json!(false);
     }
-    let bytes = serde_json::to_vec(&body)
-        .map_err(|_| fail("OpenAI request serialization failed"))?;
+    let bytes =
+        serde_json::to_vec(&body).map_err(|_| fail("OpenAI request serialization failed"))?;
     if bytes.len() > limits.request_bytes {
         return Err(fail("OpenAI request exceeds byte limit"));
     }

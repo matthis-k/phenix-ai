@@ -1,0 +1,201 @@
+//! Real HTTP requests and SSE responses through the ordinary host composition.
+use super::*;
+use phenix_agent::{
+    AgentEvent,
+    frontend::run_turn,
+    harness::{self, Composition, Environment},
+    tools::Tool,
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    thread,
+};
+
+fn read_request(socket: &mut TcpStream) -> Value {
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut length = None;
+    let mut authorized = false;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+            if name.eq_ignore_ascii_case("authorization") {
+                authorized = value.trim() == "Bearer fixture-key";
+            }
+        }
+    }
+    assert!(authorized);
+    let mut body = vec![0; length.unwrap()];
+    reader.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn reply(socket: &mut TcpStream, frames: &[Value]) {
+    let mut body = String::new();
+    for frame in frames {
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    body.push_str("data: [DONE]\n\n");
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
+fn delta(value: Value, finish: Value) -> Value {
+    json!({"choices": [{"index": 0, "delta": value, "finish_reason": finish}]})
+}
+
+#[test]
+fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
+    for advanced in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            let accept = || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => return socket,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline);
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("fixture accept: {error}"),
+                    }
+                }
+            };
+            let mut first = accept();
+            let body = read_request(&mut first);
+            assert_eq!(body["parallel_tool_calls"], false);
+            let name = if advanced { "tool_1" } else { "tool_0" };
+            assert_eq!(
+                body["tools"].as_array().unwrap().len(),
+                if advanced { 2 } else { 1 }
+            );
+            assert_eq!(body["messages"][0]["content"], "look up the value");
+            reply(
+                &mut first,
+                &[
+                    delta(json!({"content": "looking"}), Value::Null),
+                    delta(
+                        json!({"tool_calls": [{
+                            "index": 0,
+                            "id": "call_fixture",
+                            "type": "function",
+                            "function": {"name": name, "arguments": "{\"value\":"}
+                        }]}),
+                        Value::Null,
+                    ),
+                    delta(
+                        json!({"tool_calls": [{
+                            "index": 0,
+                            "function": {"arguments": "\"query\"}"}
+                        }]}),
+                        Value::Null,
+                    ),
+                    delta(json!({}), json!("tool_calls")),
+                ],
+            );
+            drop(first);
+
+            let mut second = accept();
+            let body = read_request(&mut second);
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[1]["content"], "looking");
+            assert_eq!(messages[1]["tool_calls"][0]["id"], "call_fixture");
+            assert_eq!(messages[2]["tool_call_id"], "call_fixture");
+            let result: Value =
+                serde_json::from_str(messages[2]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(result["output"], if advanced { 42 } else { 21 });
+            assert!(result["failure"].is_null());
+            reply(
+                &mut second,
+                &[
+                    delta(json!({"content": "done"}), Value::Null),
+                    delta(json!({}), json!("stop")),
+                ],
+            );
+        });
+
+        let tool = |value| {
+            Tool::new("lookup", move |query: String| {
+                assert_eq!(query, "query");
+                Ok::<i64, String>(value)
+            })
+        };
+        let local = Environment::new().with_tool(tool(21));
+        let additional = if advanced {
+            BTreeMap::from([("remote".into(), Environment::new().with_tool(tool(42)))])
+        } else {
+            BTreeMap::new()
+        };
+        let host = harness::compose(
+            move |context| {
+                let mut codecs = Codecs::new();
+                codecs.register(phenix_provider_json::text()).unwrap();
+                codecs
+                    .register(phenix_provider_json::Codec::serde::<i64>(
+                        json!({"type": "integer"}),
+                    ))
+                    .unwrap();
+                Model::new(
+                    "openai-model",
+                    ModelProfile::new("openai", "fixture").capability("tools"),
+                    context.clone(),
+                    move || Backend {
+                        endpoint: endpoint.clone(),
+                        key: Arc::new(Zeroizing::new("fixture-key".into())),
+                        limits: Limits {
+                            timeout: Duration::from_secs(5),
+                            ..Default::default()
+                        },
+                        codecs: codecs.clone(),
+                        turn: None,
+                    },
+                )
+            },
+            local,
+            additional,
+            Composition::default(),
+        )
+        .unwrap();
+        let generation = host.active().unwrap();
+        let mut events = Vec::new();
+        run_turn(&generation, "look up the value".into(), 256, |event| {
+            events.push(event.clone());
+        })
+        .unwrap();
+        server.join().unwrap();
+        assert!(events.contains(&AgentEvent::Delta("looking".into())));
+        assert!(events.contains(&AgentEvent::Delta("done".into())));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolRequested(call)
+                if call.environment == if advanced { "remote" } else { "local" }
+        )));
+        assert_eq!(events.last(), Some(&AgentEvent::Completed));
+    }
+}
