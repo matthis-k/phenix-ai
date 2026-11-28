@@ -8,4 +8,5 @@ phenix-agent = { path = "../phenix-agent" }
 phenix-graph = { path = "../phenix-graphs" }
 curl = { version = "0.4", default-features = false }
 serde_json = "1"
+sse-parse = "=0.1.0"
 zeroize = "1"
