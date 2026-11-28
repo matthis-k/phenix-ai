@@ -1,0 +1,11 @@
+[package]
+name = "phenix-provider-openai"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+phenix-agent = { path = "../phenix-agent" }
+phenix-graph = { path = "../phenix-graphs" }
+curl = { version = "0.4", default-features = false }
+serde_json = "1"
+zeroize = "1"

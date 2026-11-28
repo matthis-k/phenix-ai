@@ -10,6 +10,7 @@ members = [
   "packages/phenix-storage-plugin",
   "packages/phenix-kernel",
   "packages/phenix-agent",
+  "packages/phenix-provider-openai",
 ]
 
 [profile.release]

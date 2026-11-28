@@ -92,7 +92,8 @@
           src = sourceFor paths;
           inherit cargoDeps installPhase;
           postUnpack = ''cp ${manifest} "$sourceRoot/Cargo.toml"'';
-          nativeBuildInputs = [ pkgs.clippy ];
+          nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional (lib.elem "packages/phenix-provider-openai" paths) pkgs.pkg-config;
+          buildInputs = lib.optionals (lib.elem "packages/phenix-provider-openai" paths) [ pkgs.curl pkgs.zlib ];
           buildType = if release then "release" else "debug";
           buildPhase = ''
             runHook preBuild
@@ -119,6 +120,7 @@
         || name == "phenix-storage-graph"
         || name == "phenix-storage-plugin"
         || name == "phenix-agent"
+        || lib.hasPrefix "phenix-provider-" name
       ) allPackages;
       docSource = lib.fileset.toSource {
         root = ./.;
