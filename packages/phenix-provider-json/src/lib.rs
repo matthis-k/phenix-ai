@@ -39,9 +39,7 @@ impl Codec {
     pub fn serde<T: ContractValue + Serialize + DeserializeOwned>(json_schema: Value) -> Self {
         Self::new::<T>(
             json_schema,
-            |value| {
-                serde_json::from_value(value).map_err(|_| fail("invalid JSON tool arguments"))
-            },
+            |value| serde_json::from_value(value).map_err(|_| fail("invalid JSON tool arguments")),
             |value| {
                 serde_json::to_value(value).map_err(|_| fail("tool result JSON encoding failed"))
             },
@@ -221,8 +219,14 @@ mod tests {
         assert_eq!(bindings[0].environment(), "local");
         assert_eq!(bindings[1].environment(), "remote");
         assert_eq!(bindings[0].descriptor().name, "lookup");
-        assert_eq!(bindings[0].arguments().json_schema(), &json!({"type": "string"}));
-        assert_eq!(bindings[0].result().json_schema(), &json!({"type": "integer"}));
+        assert_eq!(
+            bindings[0].arguments().json_schema(),
+            &json!({"type": "string"})
+        );
+        assert_eq!(
+            bindings[0].result().json_schema(),
+            &json!({"type": "integer"})
+        );
         let mut other = i64::schema();
         other.revision += 1;
         assert!(codecs.get(&other).is_none());
