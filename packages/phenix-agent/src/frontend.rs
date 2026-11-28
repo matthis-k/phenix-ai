@@ -266,9 +266,6 @@ pub fn run_turn_observed(
     let result = (|| -> Result<(), CallbackError> {
         let mut remaining = budget;
         loop {
-            if remaining == 0 {
-                return Err(std::io::Error::other("turn step budget exhausted").into());
-            }
             match turn.poll()? {
                 TurnPoll::Events(events) => {
                     for event in events {
@@ -277,6 +274,9 @@ pub fn run_turn_observed(
                 }
                 TurnPoll::Observation { index, packet } => observe(index, packet)?,
                 TurnPoll::Job(job) => {
+                    if remaining == 0 {
+                        return Err(std::io::Error::other("turn step budget exhausted").into());
+                    }
                     remaining -= 1;
                     turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                 }

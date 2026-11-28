@@ -308,6 +308,11 @@ pub fn compose<M: PluginInstance + 'static>(
     for policy in extension_policies {
         policy(&mut options, &model_offer)?;
     }
+    // Model backends and their turn snapshots are currently session-local,
+    // not request-local. Extensions may not widen admission behind their back.
+    if options.execution.max_requests.get() != 1 {
+        return Err(std::io::Error::other("agent harness requires one active request").into());
+    }
     for (import, offer) in selected_imports {
         if options.imports.selections.get(&import) != Some(&offer) {
             return Err(std::io::Error::other(

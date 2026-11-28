@@ -90,3 +90,73 @@ fn manual_handoff_and_synchronous_convenience_have_same_events() {
     .unwrap();
     assert_eq!(manual, convenience);
 }
+
+#[test]
+fn exact_job_budget_allows_final_event_drain_and_settlement() {
+    let host = fixture();
+    let generation = host.active().unwrap();
+    let mut turn = Turn::begin(&generation, "budget".into()).unwrap();
+    let mut jobs = 0;
+    let mut expected = Vec::new();
+    for _ in 0..128 {
+        match turn.poll().unwrap() {
+            TurnPoll::Job(job) => {
+                jobs += 1;
+                turn.complete_job(job.run()).unwrap();
+            }
+            TurnPoll::Events(events) => expected.extend(events),
+            TurnPoll::Complete => break,
+            _ => panic!("unexpected turn state"),
+        }
+    }
+    assert!(jobs > 0);
+    assert_eq!(expected.last(), Some(&AgentEvent::Completed));
+    drop(turn);
+
+    let host = fixture();
+    let generation = host.active().unwrap();
+    let mut actual = Vec::new();
+    run_turn(&generation, "budget".into(), jobs, |event| {
+        actual.push(event.clone());
+    })
+    .unwrap();
+    assert_eq!(actual, expected);
+
+    let host = fixture();
+    let generation = host.active().unwrap();
+    let error = run_turn(&generation, "budget".into(), jobs - 1, |_| {}).unwrap_err();
+    assert!(error.to_string().contains("step budget exhausted"));
+    run_turn(&generation, "recovered".into(), 128, |_| {}).unwrap();
+}
+
+#[test]
+fn harness_rejects_extension_that_widens_request_admission() {
+    use phenix_agent::harness::Extension;
+    use phenix_plugin::{Failure, PluginInstance, Registrar};
+    use std::num::NonZeroUsize;
+
+    struct Empty;
+    impl PluginInstance for Empty {
+        fn contribute(&self, _: &mut Registrar) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    let result = harness::compose(
+        |_| MockModel {
+            use_tool: false,
+            ..Default::default()
+        },
+        Environment::new(),
+        BTreeMap::new(),
+        Composition {
+            extensions: vec![Extension::new("widen-admission", Empty, |options, _| {
+                options.execution.max_requests = NonZeroUsize::new(2).unwrap();
+                Ok(())
+            })],
+            ..Default::default()
+        },
+    );
+    let error = result.err().expect("overlapping turns are unsupported");
+    assert!(error.to_string().contains("one active request"));
+}
