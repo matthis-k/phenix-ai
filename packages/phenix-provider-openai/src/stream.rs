@@ -210,13 +210,13 @@ impl Decoder {
         Ok(text)
     }
 
-    fn finish(mut self) -> Result<ProviderStatus, Failure> {
+    fn finish(&mut self) -> Result<ProviderStatus, Failure> {
         self.parser.finish();
         if !self.utf8_tail.is_empty() || !self.done || self.parser.next_event().is_some() {
             return Err(fail("incomplete OpenAI event stream"));
         }
         Ok(ProviderStatus {
-            usage: self.usage,
+            usage: self.usage.take(),
             ..Default::default()
         })
     }
@@ -332,7 +332,7 @@ fn run(
     if !(200..300).contains(&status) || !handle.get_ref().sse {
         return Err(fail("OpenAI response is not a successful event stream"));
     }
-    handle.into_inner().decoder.finish()
+    handle.get_mut().decoder.finish()
 }
 
 #[cfg(test)]
