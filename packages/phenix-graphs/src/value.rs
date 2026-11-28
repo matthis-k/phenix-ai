@@ -323,7 +323,9 @@ impl<T: ContractValue> ContractValue for Vec<T> {
         for item in self {
             let item = item.encode();
             bytes.extend_from_slice(
-                &u64::try_from(item.len()).expect("item too large").to_le_bytes(),
+                &u64::try_from(item.len())
+                    .expect("item too large")
+                    .to_le_bytes(),
             );
             bytes.extend_from_slice(&item);
         }
