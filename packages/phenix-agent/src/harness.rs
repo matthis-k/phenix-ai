@@ -103,20 +103,64 @@ pub struct Composition {
     pub skills: BTreeSet<Key>,
 }
 
-struct ExtensionInstance(Box<dyn PluginInstance>);
+struct HostPlugin(Box<dyn PluginInstance>);
 
-impl PluginInstance for ExtensionInstance {
+impl PluginInstance for HostPlugin {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
         self.0.contribute(registrar)
     }
 }
 
-/// Compose the explicitly selected tools and supply their native metadata to
-/// the selected model factory. No model or tool is privileged. Resolve the
-/// single model offer from the selected revision; ambiguity is an error.
-/// Provider-specific JSON schema and transport remain the model plugin's job.
+type ModelFactory<'a> = Box<dyn FnOnce(&ModelContext) -> HostPlugin + 'a>;
+
+/// Host-configured candidates, each with an ordinary plugin identity.
+/// Factories receive the same selected model-visible context.
+#[derive(Default)]
+pub struct Models<'a> {
+    candidates: Vec<(String, ModelFactory<'a>)>,
+}
+
+impl<'a> Models<'a> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_provider<M: PluginInstance + 'static>(
+        mut self,
+        owner: impl Into<String>,
+        factory: impl FnOnce(&ModelContext) -> M + 'a,
+    ) -> Self {
+        self.candidates.push((
+            owner.into(),
+            Box::new(move |context| HostPlugin(Box::new(factory(context)))),
+        ));
+        self
+    }
+}
+
+/// Convenience for one candidate, using exactly the same selection path.
 pub fn compose<M: PluginInstance + 'static>(
     make_model: impl FnOnce(&ModelContext) -> M,
+    local: Environment,
+    additional: BTreeMap<String, Environment>,
+    composition: Composition,
+) -> Result<KernelHost, CallbackError> {
+    compose_selected(
+        Models::new().with_provider(MODEL, make_model),
+        ModelSelection::default(),
+        local,
+        additional,
+        composition,
+    )
+}
+
+/// Stage candidate models for discovery, publish only the selected plugin
+/// revision, and grant only its selected model component. Ambiguity and
+/// missing matches fail closed. Factories must be safe to construct even
+/// when their candidate is not selected.
+pub fn compose_selected(
+    models: Models<'_>,
+    selection: ModelSelection,
     local: Environment,
     mut additional: BTreeMap<String, Environment>,
     composition: Composition,
@@ -128,12 +172,15 @@ pub fn compose<M: PluginInstance + 'static>(
     let mut catalog = PluginCatalog::new();
     let contracts = catalog.register(CONTRACTS_PLUGIN, |_: ()| Ok(AgentContracts))?;
     let agent = catalog.register(LOOP_PLUGIN, Ok)?;
-    let model_key = catalog.register(MODEL, Ok)?;
+    let mut model_factories = Vec::new();
+    for (owner, factory) in models.candidates {
+        model_factories.push((catalog.register(owner, Ok)?, factory));
+    }
     let routes_key = catalog.register(ROUTES, Ok)?;
     let mut extension_stages = Vec::new();
     for extension in composition.extensions {
         let key = catalog.register(&extension.owner, Ok)?;
-        extension_stages.push((key, ExtensionInstance(extension.instance), extension.policy));
+        extension_stages.push((key, HostPlugin(extension.instance), extension.policy));
     }
     let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
@@ -161,7 +208,7 @@ pub fn compose<M: PluginInstance + 'static>(
             providers.push((
                 environment.clone(),
                 key,
-                ExtensionInstance(plugin.instance),
+                HostPlugin(plugin.instance),
                 plugin.selected,
             ));
         }
@@ -245,12 +292,16 @@ pub fn compose<M: PluginInstance + 'static>(
             })?;
         context.skills.insert(key, (*skill).clone());
     }
-    let model = make_model(&context);
-    let model_stage = host.plugins().prepare_load(&model_key, model)?;
-    let snapshot = model_stage
-        .candidate()
-        .ok_or_else(|| std::io::Error::other("selected model revision has no snapshot"))?;
-    let model_offer = ModelSelection::default().select([snapshot])?.component;
+    let model_stages = model_factories
+        .into_iter()
+        .map(|(key, factory)| host.plugins().prepare_load(&key, factory(&context)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let snapshots = host.plugins().candidate_snapshots(&model_stages)?;
+    let model_offer = selection.select(snapshots)?.component;
+    let model_stage = model_stages
+        .into_iter()
+        .find(|stage| stage.name() == model_offer.offer.owner)
+        .ok_or_else(|| std::io::Error::other("selected model has no candidate stage"))?;
     let model_import = Key::new(LOOP_PLUGIN, "model");
     options
         .imports
