@@ -276,7 +276,9 @@ mod tests {
             panic!("invalid state must not exchange a code")
         };
         assert_eq!(
-            pending.finish(Zeroizing::new("code".into()), "wrong".into(), http).err(),
+            pending
+                .finish(Zeroizing::new("code".into()), "wrong".into(), http)
+                .err(),
             Some(SecretError::InvalidOAuthCallback)
         );
     }
