@@ -241,7 +241,10 @@ mod tests {
                     "local".into(),
                     BTreeMap::from([("lookup".into(), descriptor.clone())]),
                 ),
-                ("remote".into(), BTreeMap::from([("lookup".into(), descriptor)])),
+                (
+                    "remote".into(),
+                    BTreeMap::from([("lookup".into(), descriptor)]),
+                ),
             ]),
             ..Default::default()
         };
