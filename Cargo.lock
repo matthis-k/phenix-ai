@@ -551,6 +551,8 @@ dependencies = [
  "httparse",
  "oauth2",
  "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
  "zeroize",
 ]

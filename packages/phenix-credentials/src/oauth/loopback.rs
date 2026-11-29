@@ -52,6 +52,7 @@ impl LoopbackLogin {
         let client = OAuthClient {
             client: client.client.clone().set_redirect_uri(redirect.clone()),
             scopes: client.scopes.clone(),
+            binding: client.binding.clone(),
         };
         let (authorization, pending) = client.begin();
         Ok(Self {
