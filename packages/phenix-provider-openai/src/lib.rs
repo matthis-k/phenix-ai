@@ -9,11 +9,11 @@ use phenix_agent::{
         context::{ContextSource, ModelContext},
     },
 };
+use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_provider_json::Codecs;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-use zeroize::Zeroizing;
 
 mod stream;
 mod tools;
@@ -42,19 +42,17 @@ impl Default for Limits {
     }
 }
 
-/// The host supplies an exact model and credential. Construction performs
-/// no network I/O, allowing ordinary candidate discovery without activation.
+/// The host supplies an exact model and bound credential source. Construction
+/// performs no credential reads or network I/O. Each request loads its own key.
 pub fn provider(
     model: impl Into<String>,
     context: impl Into<ContextSource>,
-    key: Zeroizing<String>,
+    credentials: Arc<dyn SecretSource>,
     codecs: Codecs,
     limits: Limits,
 ) -> Result<Model, Failure> {
     let model = model.into();
     if model.trim().is_empty()
-        || key.is_empty()
-        || !key.bytes().all(|byte| byte.is_ascii_graphic())
         || limits.request_bytes == 0
         || limits.response_bytes == 0
         || limits.completion_tokens == 0
@@ -62,7 +60,6 @@ pub fn provider(
     {
         return Err(fail("invalid OpenAI model configuration"));
     }
-    let key = Arc::new(key);
     Ok(Model::new(
         "openai-model",
         ModelProfile::new("openai", model)
@@ -73,7 +70,7 @@ pub fn provider(
         context,
         move || Backend {
             endpoint: ENDPOINT.into(),
-            key: key.clone(),
+            credentials: credentials.clone(),
             limits,
             codecs: codecs.clone(),
             turn: None,
@@ -83,7 +80,7 @@ pub fn provider(
 
 struct Backend {
     endpoint: String,
-    key: Arc<Zeroizing<String>>,
+    credentials: Arc<dyn SecretSource>,
     limits: Limits,
     codecs: Codecs,
     turn: Option<tools::Turn>,
@@ -109,9 +106,16 @@ impl ModelBackend for Backend {
         }
         let turn = self.turn.as_ref().expect("active turn");
         let body = request(&profile.model, turn, self.limits)?;
+        let key = self
+            .credentials
+            .load()
+            .map_err(|error| fail(error.to_string()))?;
+        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(fail("invalid OpenAI credential"));
+        }
         stream::start(
             self.endpoint.clone(),
-            self.key.clone(),
+            Arc::new(key),
             body,
             self.limits,
             turn.exchange.clone(),

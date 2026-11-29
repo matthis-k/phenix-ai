@@ -124,6 +124,7 @@
         || name == "phenix-storage-graph"
         || name == "phenix-storage-plugin"
         || name == "phenix-agent"
+        || name == "phenix-credentials"
         || lib.hasPrefix "phenix-provider-" name
       ) allPackages;
       docSource = lib.fileset.toSource {

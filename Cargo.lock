@@ -190,6 +190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "phenix-credentials"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "phenix-graph"
 version = "0.1.0"
 dependencies = [
@@ -229,6 +237,7 @@ version = "0.1.0"
 dependencies = [
  "curl",
  "phenix-agent",
+ "phenix-credentials",
  "phenix-graph",
  "phenix-provider-json",
  "serde_json",

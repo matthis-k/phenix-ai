@@ -6,7 +6,9 @@ use phenix_agent::{
     harness::{self, Composition, Environment},
     tools::Tool,
 };
+use phenix_credentials::MemorySecret;
 use serde_json::Value;
+use zeroize::Zeroizing;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
@@ -14,7 +16,7 @@ use std::{
     thread,
 };
 
-fn read_request(socket: &mut TcpStream) -> Value {
+fn read_request(socket: &mut TcpStream, expected_key: &str) -> Value {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -35,7 +37,7 @@ fn read_request(socket: &mut TcpStream) -> Value {
                 length = Some(value.trim().parse::<usize>().unwrap());
             }
             if name.eq_ignore_ascii_case("authorization") {
-                authorized = value.trim() == "Bearer fixture-key";
+                authorized = value.trim() == format!("Bearer {expected_key}");
             }
         }
     }
@@ -87,7 +89,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                 }
             };
             let mut first = accept();
-            let body = read_request(&mut first);
+            let body = read_request(&mut first, "fixture-key");
             assert_eq!(body["parallel_tool_calls"], false);
             let name = if advanced { "tool_1" } else { "tool_0" };
             assert_eq!(
@@ -121,7 +123,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             drop(first);
 
             let mut second = accept();
-            let body = read_request(&mut second);
+            let body = read_request(&mut second, "rotated-key");
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3);
             assert_eq!(messages[1]["content"], "looking");
@@ -140,9 +142,14 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             );
         });
 
+        let credentials = Arc::new(MemorySecret::new(Zeroizing::new("fixture-key".into())));
         let tool = |value| {
+            let credentials = credentials.clone();
             Tool::new("lookup", move |query: String| {
                 assert_eq!(query, "query");
+                credentials
+                    .replace(Zeroizing::new("rotated-key".into()))
+                    .unwrap();
                 Ok::<i64, String>(value)
             })
         };
@@ -167,7 +174,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     context.clone(),
                     move || Backend {
                         endpoint: endpoint.clone(),
-                        key: Arc::new(Zeroizing::new("fixture-key".into())),
+                        credentials: credentials.clone(),
                         limits: Limits {
                             timeout: Duration::from_secs(5),
                             ..Default::default()

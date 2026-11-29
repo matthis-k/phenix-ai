@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 phenix-agent = { path = "../phenix-agent" }
+phenix-credentials = { path = "../phenix-credentials" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 curl = { version = "0.4", default-features = false }
