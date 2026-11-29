@@ -6,7 +6,7 @@ use phenix_agent::{
     harness::{self, Composition, Environment},
     tools::Tool,
 };
-use phenix_credentials::MemorySecret;
+use phenix_credentials::{MemorySecret, SecretStore};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -148,7 +148,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             Tool::new("lookup", move |query: String| {
                 assert_eq!(query, "query");
                 credentials
-                    .replace(Zeroizing::new("rotated-key".into()))
+                    .save(Zeroizing::new("rotated-key".into()))
                     .unwrap();
                 Ok::<i64, String>(value)
             })

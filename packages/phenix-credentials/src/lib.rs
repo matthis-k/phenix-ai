@@ -8,6 +8,11 @@ use zeroize::Zeroizing;
 
 pub mod oauth;
 
+#[cfg(unix)]
+mod private_file;
+#[cfg(unix)]
+pub use private_file::PrivateFileSecret;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
     Unavailable,
@@ -41,6 +46,13 @@ impl Error for SecretError {}
 /// explicitly configured backend. No implicit environment fallback or global lookup.
 pub trait SecretSource: Send + Sync {
     fn load(&self) -> Result<Zeroizing<String>, SecretError>;
+}
+
+/// Host-side credential management. Providers receive only SecretSource,
+/// while frontends and login coordinators may be given write authority.
+pub trait SecretStore: SecretSource {
+    fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError>;
+    fn clear(&self) -> Result<(), SecretError>;
 }
 
 /// Explicitly selected environment variable. Read on every request, without
@@ -78,13 +90,15 @@ impl MemorySecret {
     pub fn new(secret: Zeroizing<String>) -> Self {
         Self(RwLock::new(Some(secret)))
     }
+}
 
-    pub fn replace(&self, secret: Zeroizing<String>) -> Result<(), SecretError> {
+impl SecretStore for MemorySecret {
+    fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError> {
         *self.0.write().map_err(|_| SecretError::Unavailable)? = Some(secret);
         Ok(())
     }
 
-    pub fn revoke(&self) -> Result<(), SecretError> {
+    fn clear(&self) -> Result<(), SecretError> {
         *self.0.write().map_err(|_| SecretError::Unavailable)? = None;
         Ok(())
     }
@@ -162,10 +176,10 @@ mod tests {
     fn memory_rotation_and_revocation_affect_subsequent_reads() {
         let source = MemorySecret::new(Zeroizing::new("first".into()));
         let first = source.load().unwrap();
-        source.replace(Zeroizing::new("second".into())).unwrap();
+        source.save(Zeroizing::new("second".into())).unwrap();
         assert_eq!(first.as_str(), "first");
         assert_eq!(source.load().unwrap().as_str(), "second");
-        source.revoke().unwrap();
+        source.clear().unwrap();
         assert_eq!(source.load().err(), Some(SecretError::Unavailable));
     }
 

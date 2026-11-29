@@ -547,8 +547,10 @@ name = "phenix-credentials"
 version = "0.1.0"
 dependencies = [
  "curl",
+ "getrandom 0.4.3",
  "httparse",
  "oauth2",
+ "rustix",
  "tempfile",
  "zeroize",
 ]
