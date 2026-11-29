@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+oauth2 = { version = "5.0", default-features = false, features = ["timing-resistant-secret-traits"] }
 zeroize = "1"
 
 [dev-dependencies]

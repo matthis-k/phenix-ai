@@ -6,11 +6,16 @@
 use std::{error::Error, fmt, sync::RwLock};
 use zeroize::Zeroizing;
 
+pub mod oauth;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
     Unavailable,
     InvalidEncoding,
     InvalidName,
+    InvalidOAuthConfiguration,
+    InvalidOAuthCallback,
+    OAuthExchangeFailed,
     InsecureFile,
     TooLarge,
 }
@@ -21,6 +26,9 @@ impl fmt::Display for SecretError {
             Self::Unavailable => "credential unavailable",
             Self::InvalidEncoding => "invalid credential encoding",
             Self::InvalidName => "invalid credential source name",
+            Self::InvalidOAuthConfiguration => "invalid OAuth configuration",
+            Self::InvalidOAuthCallback => "invalid or expired OAuth callback",
+            Self::OAuthExchangeFailed => "OAuth token exchange failed",
             Self::InsecureFile => "credential file is not private and regular",
             Self::TooLarge => "credential exceeds byte limit",
         })
