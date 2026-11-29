@@ -103,22 +103,16 @@ pub struct PendingLogin {
 }
 
 impl PendingLogin {
-    /// Host verifies the callback destination before passing its code and state.
+    /// Accept the complete callback URL from the host's browser integration.
+    /// The destination, state and single code are checked before exchanging.
     /// Supply a bounded HTTPS client that refuses redirects and does not log
-    /// request/response bodies. OAuth wire construction and parsing are handled
-    /// by oauth2, not by this adapter.
+    /// request/response bodies, such as TokenHttp.
     pub fn finish<C: SyncHttpClient + Send + Sync>(
         self,
-        code: Zeroizing<String>,
-        state: String,
+        callback: Zeroizing<String>,
         http: C,
     ) -> Result<OAuthSession<C>, SecretError> {
-        if self.started.elapsed() > Duration::from_secs(600)
-            || self.state != CsrfToken::new(state)
-            || code.is_empty()
-        {
-            return Err(SecretError::InvalidOAuthCallback);
-        }
+        let code = self.validate_callback(&callback)?;
         let response = self
             .client
             .exchange_code(AuthorizationCode::new(code.to_string()))
@@ -130,6 +124,40 @@ impl PendingLogin {
             http,
             tokens: Mutex::new(Some(Tokens::new(response, None)?)),
         })
+    }
+
+    fn validate_callback(&self, callback: &str) -> Result<Zeroizing<String>, SecretError> {
+        let invalid = SecretError::InvalidOAuthCallback;
+        if self.started.elapsed() > Duration::from_secs(600) || callback.len() > 16 * 1024 {
+            return Err(invalid);
+        }
+        let parsed = RedirectUrl::new(callback.to_owned()).map_err(|_| invalid)?;
+        let url = parsed.url();
+        let expected = self.client.redirect_uri().ok_or(invalid)?.url();
+        let mut destination = url.clone();
+        destination.set_query(None);
+        if &destination != expected || url.fragment().is_some() {
+            return Err(invalid);
+        }
+        let mut code = None;
+        let mut state = None;
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "error" => return Err(invalid),
+                "code" if code.is_none() && !value.is_empty() => {
+                    code = Some(Zeroizing::new(value.into_owned()));
+                }
+                "state" if state.is_none() && !value.is_empty() => {
+                    state = Some(CsrfToken::new(value.into_owned()));
+                }
+                "code" | "state" => return Err(invalid),
+                _ => {}
+            }
+        }
+        if state.as_ref() != Some(&self.state) {
+            return Err(invalid);
+        }
+        code.ok_or(invalid)
     }
 }
 
@@ -258,13 +286,11 @@ mod tests {
                     .unwrap(),
             )
         };
-        let session = pending
-            .finish(
-                Zeroizing::new("code".into()),
-                parameters["state"].clone(),
-                http,
-            )
-            .unwrap();
+        let callback = format!(
+            "http://127.0.0.1:12345/callback?code=code&state={}",
+            parameters["state"]
+        );
+        let session = pending.finish(Zeroizing::new(callback), http).unwrap();
         assert_eq!(session.load().unwrap().as_str(), "second");
         assert_eq!(session.load().unwrap().as_str(), "second");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -273,16 +299,33 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_state_never_calls_token_endpoint() {
-        let (_, pending) = client().begin();
-        let http = |_: HttpRequest| -> Result<HttpResponse, std::io::Error> {
-            panic!("invalid state must not exchange a code")
-        };
-        assert_eq!(
-            pending
-                .finish(Zeroizing::new("code".into()), "wrong".into(), http)
-                .err(),
-            Some(SecretError::InvalidOAuthCallback)
-        );
+    fn invalid_callbacks_never_call_token_endpoint() {
+        for template in [
+            "http://127.0.0.1:12345/callback?code=code&state=wrong",
+            "http://127.0.0.1:12346/callback?code=code&state=STATE",
+            "http://127.0.0.1:12345/other?code=code&state=STATE",
+            "http://127.0.0.1:12345/callback?code=code&state=STATE&state=STATE",
+            "http://127.0.0.1:12345/callback?code=code&code=other&state=STATE",
+            "http://127.0.0.1:12345/callback?code=code&state=STATE#fragment",
+            "http://127.0.0.1:12345/callback?error=denied&code=code&state=STATE",
+            "http://127.0.0.1:12345/callback?state=STATE",
+        ] {
+            let (url, pending) = client().begin();
+            let parsed = AuthUrl::new(url).unwrap();
+            let state = parsed
+                .url()
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .unwrap()
+                .1;
+            let callback = template.replace("STATE", &state);
+            let http = |_: HttpRequest| -> Result<HttpResponse, std::io::Error> {
+                panic!("invalid callback must not exchange a code")
+            };
+            assert_eq!(
+                pending.finish(Zeroizing::new(callback), http).err(),
+                Some(SecretError::InvalidOAuthCallback)
+            );
+        }
     }
 }
