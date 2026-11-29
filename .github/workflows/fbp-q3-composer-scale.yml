@@ -48,6 +48,15 @@ jobs:
             nix develop --command rustc -vV
           } > artifacts/environment.txt
           cat artifacts/environment.txt
+      - name: Check locked dependency resolution
+        run: |
+          set -euo pipefail
+          if ! nix develop --command cargo metadata --locked --format-version 1 > /dev/null; then
+            nix develop --command cargo metadata --format-version 1 > /dev/null || true
+            git diff -- Cargo.lock | tee artifacts/lockfile-diff.patch
+            git restore -- Cargo.lock
+            exit 1
+          fi
       - name: Three release-mode production composer scale repetitions
         run: |
           set -euo pipefail
