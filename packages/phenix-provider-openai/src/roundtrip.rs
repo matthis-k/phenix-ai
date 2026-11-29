@@ -8,13 +8,13 @@ use phenix_agent::{
 };
 use phenix_credentials::MemorySecret;
 use serde_json::Value;
-use zeroize::Zeroizing;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
 };
+use zeroize::Zeroizing;
 
 fn read_request(socket: &mut TcpStream, expected_key: &str) -> Value {
     socket
