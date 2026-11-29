@@ -14,6 +14,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod transport;
+pub use transport::TokenHttp;
+
 type Client = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
 
 #[derive(Clone)]

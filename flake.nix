@@ -77,7 +77,10 @@
         }:
         let
           paths = closure (map memberFor packages);
-          hasOpenAiProvider = lib.elem "packages/phenix-provider-openai" paths;
+          hasCurl = lib.any (path: lib.elem path paths) [
+            "packages/phenix-provider-openai"
+            "packages/phenix-credentials"
+          ];
           manifest = (pkgs.formats.toml { }).generate "Cargo.toml" (
             workspace
             // {
@@ -93,8 +96,8 @@
           src = sourceFor paths;
           inherit cargoDeps installPhase;
           postUnpack = ''cp ${manifest} "$sourceRoot/Cargo.toml"'';
-          nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional hasOpenAiProvider pkgs.pkg-config;
-          buildInputs = lib.optionals hasOpenAiProvider [
+          nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional hasCurl pkgs.pkg-config;
+          buildInputs = lib.optionals hasCurl [
             pkgs.curl
             pkgs.zlib
           ];
