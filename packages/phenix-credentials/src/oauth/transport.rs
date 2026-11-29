@@ -77,8 +77,8 @@ impl TokenHttp {
         }
         transfer.map_err(|_| fail)?;
         let code = handle.response_code().map_err(|_| fail)?;
-        let status = StatusCode::from_u16(u16::try_from(code).map_err(|_| fail)?)
-            .map_err(|_| fail)?;
+        let status =
+            StatusCode::from_u16(u16::try_from(code).map_err(|_| fail)?).map_err(|_| fail)?;
         if status.is_redirection() {
             return Err(fail);
         }
