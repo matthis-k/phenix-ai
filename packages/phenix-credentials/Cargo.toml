@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 curl = { version = "0.4", default-features = false }
+httparse = "1.10"
 oauth2 = { version = "5.0", default-features = false, features = ["timing-resistant-secret-traits"] }
 zeroize = "1"
 
