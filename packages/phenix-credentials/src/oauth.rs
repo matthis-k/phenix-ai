@@ -248,7 +248,7 @@ mod tests {
                 r#"{"access_token":"second","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}"#
             };
             Ok::<_, std::io::Error>(
-                HttpResponse::builder()
+                oauth2::http::Response::builder()
                     .status(200)
                     .header("content-type", "application/json")
                     .body(reply.as_bytes().to_vec())
