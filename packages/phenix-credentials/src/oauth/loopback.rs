@@ -42,7 +42,9 @@ impl LoopbackLogin {
         listener
             .set_nonblocking(true)
             .map_err(|_| SecretError::Unavailable)?;
-        let address = listener.local_addr().map_err(|_| SecretError::Unavailable)?;
+        let address = listener
+            .local_addr()
+            .map_err(|_| SecretError::Unavailable)?;
         redirect.set_port(Some(address.port())).map_err(|_| invalid)?;
         let redirect = RedirectUrl::new(redirect.to_string()).map_err(|_| invalid)?;
         let client = OAuthClient {
@@ -131,8 +133,7 @@ fn read_callback(
         }
         let mut headers = [httparse::EMPTY_HEADER; 32];
         let mut request = httparse::Request::new(&mut headers);
-        let httparse::Status::Complete(end) =
-            request.parse(&bytes[..used]).map_err(|_| invalid)?
+        let httparse::Status::Complete(end) = request.parse(&bytes[..used]).map_err(|_| invalid)?
         else {
             continue;
         };
@@ -159,10 +160,7 @@ fn read_callback(
             return Err(invalid);
         }
         let target = request.path.ok_or(invalid)?;
-        if !target.starts_with('/')
-            || target.starts_with("//")
-            || target.contains(['\\', '#'])
-        {
+        if !target.starts_with('/') || target.starts_with("//") || target.contains(['\\', '#']) {
             return Err(invalid);
         }
         return Ok(Zeroizing::new(format!("http://{authority}{target}")));
@@ -172,7 +170,11 @@ fn read_callback(
 
 fn respond(socket: &mut TcpStream, received: bool) {
     // Fixed text only: never reflect the callback URL, code or state.
-    let status = if received { "200 OK" } else { "400 Bad Request" };
+    let status = if received {
+        "200 OK"
+    } else {
+        "400 Bad Request"
+    };
     let body = if received {
         "Authorization callback received. Return to the application."
     } else {
@@ -242,7 +244,9 @@ mod tests {
                     .unwrap(),
             )
         };
-        let session = login.finish(http, Duration::from_secs(5), || false).unwrap();
+        let session = login
+            .finish(http, Duration::from_secs(5), || false)
+            .unwrap();
         browser.join().unwrap();
         use crate::SecretSource;
         assert_eq!(session.load().unwrap().as_str(), "fixture");
