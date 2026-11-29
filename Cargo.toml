@@ -11,6 +11,7 @@ members = [
   "packages/phenix-kernel",
   "packages/phenix-agent",
   "packages/phenix-credentials",
+  "packages/phenix-credentials-secret-service",
   "packages/phenix-provider-openai",
   "packages/phenix-provider-json",
 ]
