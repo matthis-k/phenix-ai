@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 pub enum SecretError {
     Unavailable,
     InvalidEncoding,
+    InvalidName,
     InsecureFile,
     TooLarge,
 }
@@ -19,6 +20,7 @@ impl fmt::Display for SecretError {
         formatter.write_str(match self {
             Self::Unavailable => "credential unavailable",
             Self::InvalidEncoding => "invalid credential encoding",
+            Self::InvalidName => "invalid credential source name",
             Self::InsecureFile => "credential file is not private and regular",
             Self::TooLarge => "credential exceeds byte limit",
         })
@@ -28,9 +30,36 @@ impl fmt::Display for SecretError {
 impl Error for SecretError {}
 
 /// Implementations may use an OS secret service, a granted file or another
-/// explicitly configured backend. No environment fallback or global lookup.
+/// explicitly configured backend. No implicit environment fallback or global lookup.
 pub trait SecretSource: Send + Sync {
     fn load(&self) -> Result<Zeroizing<String>, SecretError>;
+}
+
+/// Explicitly selected environment variable. Read on every request, without
+/// copying its value into a second persistent cache or falling back to another
+/// source. The parent process's environment is not a live shared store.
+pub struct EnvironmentSecret {
+    name: String,
+}
+
+impl EnvironmentSecret {
+    pub fn new(name: impl Into<String>) -> Result<Self, SecretError> {
+        let name = name.into();
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(SecretError::InvalidName);
+        }
+        Ok(Self { name })
+    }
+}
+
+impl SecretSource for EnvironmentSecret {
+    fn load(&self) -> Result<Zeroizing<String>, SecretError> {
+        let value = std::env::var(&self.name).map_err(|error| match error {
+            std::env::VarError::NotPresent => SecretError::Unavailable,
+            std::env::VarError::NotUnicode(_) => SecretError::InvalidEncoding,
+        })?;
+        Ok(Zeroizing::new(value))
+    }
 }
 
 /// A host-owned, revocable in-memory source. No Debug implementation exposes
@@ -130,6 +159,19 @@ mod tests {
         assert_eq!(source.load().unwrap().as_str(), "second");
         source.revoke().unwrap();
         assert_eq!(source.load().err(), Some(SecretError::Unavailable));
+    }
+
+    #[test]
+    fn explicitly_bound_environment_source_validates_names_and_reads_on_demand() {
+        assert!(EnvironmentSecret::new("").is_err());
+        assert!(EnvironmentSecret::new("A=B").is_err());
+        assert!(EnvironmentSecret::new("A\0B").is_err());
+        // No process-wide environment mutation in parallel Rust tests.
+        let source = EnvironmentSecret::new("PATH").unwrap();
+        match std::env::var("PATH") {
+            Ok(value) => assert_eq!(source.load().unwrap().as_str(), value),
+            Err(_) => assert!(source.load().is_err()),
+        }
     }
 
     #[cfg(unix)]
