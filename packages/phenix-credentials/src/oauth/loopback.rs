@@ -45,7 +45,9 @@ impl LoopbackLogin {
         let address = listener
             .local_addr()
             .map_err(|_| SecretError::Unavailable)?;
-        redirect.set_port(Some(address.port())).map_err(|_| invalid)?;
+        redirect
+            .set_port(Some(address.port()))
+            .map_err(|_| invalid)?;
         let redirect = RedirectUrl::new(redirect.to_string()).map_err(|_| invalid)?;
         let client = OAuthClient {
             client: client.client.clone().set_redirect_uri(redirect.clone()),
