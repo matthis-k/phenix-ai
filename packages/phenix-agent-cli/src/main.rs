@@ -590,7 +590,8 @@ mod tests {
 mod workspace_tests {
     use super::*;
     use phenix_agent::{
-        ToolValue, frontend::run_turn,
+        ToolValue,
+        frontend::run_turn,
         local::workspace::{
             READ,
             edit::{EDIT, Edit},
@@ -599,7 +600,8 @@ mod workspace_tests {
 
     #[test]
     fn granted_root_identity_and_write_authority_survive_session_composition() {
-        let root = std::env::temp_dir().join(format!("phenix-cli-workspace-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("phenix-cli-workspace-{}", std::process::id()));
         let moved = root.with_extension("moved");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("source"), "original").unwrap();
