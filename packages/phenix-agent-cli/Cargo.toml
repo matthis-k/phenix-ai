@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 phenix-agent = { path = "../phenix-agent" }
 phenix-credentials = { path = "../phenix-credentials" }
+phenix-frontend-acp = { path = "../phenix-frontend-acp" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
 phenix-storage = { path = "../phenix-storage" }

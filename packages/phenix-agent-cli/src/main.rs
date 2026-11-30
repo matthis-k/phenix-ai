@@ -1,4 +1,4 @@
-//! Small native line-oriented frontend, not an ACP or JSONL server.
+//! Native launcher selects independent frontends and host composition.
 use phenix_agent::{
     AgentEvent,
     conversation::{self, Conversation, TurnCodec},
@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>\n       phenix-agent acp-fake <local|advanced>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -44,7 +44,43 @@ fn fixture_tools() -> Environment {
     }))
 }
 
+fn run_acp(profile: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let advanced = match profile {
+        "local" => false,
+        "advanced" => true,
+        _ => return Err(io::Error::other(USAGE).into()),
+    };
+    phenix_frontend_acp::serve(move |_| {
+        let conversation = history(":memory:")?;
+        let additional = if advanced {
+            BTreeMap::from([("reference".into(), fixture_tools())])
+        } else {
+            BTreeMap::new()
+        };
+        let host = harness::compose(
+            |context| {
+                fake::tool_roundtrip(
+                    conversation.context(context.clone()),
+                    if advanced { "reference" } else { "local" },
+                )
+            },
+            fixture_tools(),
+            additional,
+            Composition {
+                extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
+                ..Default::default()
+            },
+        )?;
+        Ok(phenix_frontend_acp::Session::new(host, conversation))
+    })
+}
+
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if let [frontend, profile] = args
+        && frontend == "acp-fake"
+    {
+        return run_acp(profile);
+    }
     let (backend, profile, path) = match args {
         [backend, profile, path]
             if backend == "fake" && matches!(profile.as_str(), "local" | "advanced") =>

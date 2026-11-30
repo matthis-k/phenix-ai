@@ -128,6 +128,7 @@
         || name == "phenix-storage-plugin"
         || name == "phenix-agent"
         || name == "phenix-agent-cli"
+        || lib.hasPrefix "phenix-frontend-" name
         || lib.hasPrefix "phenix-credentials" name
         || lib.hasPrefix "phenix-provider-" name
       ) allPackages;

@@ -11,6 +11,7 @@ members = [
   "packages/phenix-kernel",
   "packages/phenix-agent",
   "packages/phenix-agent-cli",
+  "packages/phenix-frontend-acp",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",
   "packages/phenix-provider-openai",

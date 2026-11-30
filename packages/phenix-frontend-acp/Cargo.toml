@@ -1,0 +1,13 @@
+[package]
+name = "phenix-frontend-acp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+agent-client-protocol = { version = "=3.3.0", features = ["stdio", "unstable_protocol_v2"] }
+blocking = "1"
+futures = { version = "0.3", features = ["executor"] }
+phenix-agent = { path = "../phenix-agent" }
+phenix-graph = { path = "../phenix-graphs" }
+phenix-kernel = { path = "../phenix-kernel" }
+phenix-plugin = { path = "../phenix-plugins" }
