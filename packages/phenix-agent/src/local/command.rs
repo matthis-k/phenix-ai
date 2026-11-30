@@ -103,11 +103,7 @@ impl Commands {
         result
     }
 
-    fn collect(
-        &self,
-        child: &mut Child,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<String, String> {
+    fn collect(&self, child: &mut Child, cancelled: impl Fn() -> bool) -> Result<String, String> {
         let mut stdout = child.stdout.take().ok_or("missing stdout")?;
         let mut stderr = child.stderr.take().ok_or("missing stderr")?;
         for fd in [stdout.as_fd(), stderr.as_fd()] {
