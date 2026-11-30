@@ -13,9 +13,9 @@ use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
     error::Error,
+    fs::File,
     io::{self, BufRead, Write},
     path::Path,
-    fs::File,
     sync::Arc,
 };
 
@@ -136,9 +136,11 @@ fn session_history(
     action: phenix_frontend_acp::SessionAction,
     id: &str,
 ) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use phenix_frontend_acp::SessionAction;
-    if !id.starts_with("s-") || id.len() <= 2 || id.len() > 96
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if !id.starts_with("s-")
+        || id.len() <= 2
+        || id.len() > 96
         || !id[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
     {
         return Err(io::Error::other("invalid session identity").into());
@@ -158,7 +160,11 @@ fn session_history(
             return Err(io::Error::other("invalid session database").into());
         }
     }
-    history(database.to_str().ok_or_else(|| io::Error::other("non-UTF8 session path"))?)
+    history(
+        database
+            .to_str()
+            .ok_or_else(|| io::Error::other("non-UTF8 session path"))?,
+    )
 }
 
 #[cfg(not(unix))]
