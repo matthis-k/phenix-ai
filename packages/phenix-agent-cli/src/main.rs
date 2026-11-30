@@ -179,6 +179,7 @@ impl LocalFiles {
         #[cfg(target_os = "linux")]
         if self.writable {
             codecs.register(workspace_edit_codec())?;
+            codecs.register(workspace_create_codec())?;
         }
         Ok(codecs)
     }
@@ -201,14 +202,22 @@ fn workspace_environment(
     if !writable {
         return Ok(environment);
     }
-    use phenix_agent::local::workspace::edit::{EDIT, EditableWorkspace, WRITABLE, edit_tool};
+    use phenix_agent::local::workspace::edit::{
+        CREATE, EDIT, EditableWorkspace, WRITABLE, create_tool, edit_tool,
+    };
     let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
-    Ok(environment.with_plugin(
-        "phenix-tools.env.local.workspace-edit",
-        edit_tool(),
-        BTreeMap::from([(EDIT.into(), resources)]),
-    ))
+    Ok(environment
+        .with_plugin(
+            "phenix-tools.env.local.workspace-edit",
+            edit_tool(),
+            BTreeMap::from([(EDIT.into(), resources.clone())]),
+        )
+        .with_plugin(
+            "phenix-tools.env.local.workspace-create",
+            create_tool(),
+            BTreeMap::from([(CREATE.into(), resources)]),
+        ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -253,6 +262,34 @@ fn workspace_edit_codec() -> phenix_provider_json::Codec {
             })
         },
         |edit| Ok(json!({"path": edit.path, "old": edit.old, "new": edit.new})),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn workspace_create_codec() -> phenix_provider_json::Codec {
+    use phenix_agent::local::workspace::edit::Create;
+    use serde_json::json;
+    phenix_provider_json::Codec::new::<Create>(
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "text": {"type": "string"}
+            },
+            "required": ["path", "text"],
+            "additionalProperties": false
+        }),
+        |value| {
+            let failure = || phenix_graph::Failure::application_message("invalid create arguments");
+            if value.as_object().is_none_or(|object| object.len() != 2) {
+                return Err(failure());
+            }
+            Ok(Create {
+                path: value["path"].as_str().ok_or_else(failure)?.to_owned(),
+                text: value["text"].as_str().ok_or_else(failure)?.to_owned(),
+            })
+        },
+        |args| Ok(json!({"path": args.path, "text": args.text})),
     )
 }
 
@@ -616,6 +653,7 @@ mod workspace_tests {
                 |context| {
                     let tools = &context.tools["local"];
                     assert_eq!(tools.contains_key(EDIT), writable);
+                    assert_eq!(tools.contains_key("workspace-create"), writable);
                     assert!(tools.contains_key(READ));
                     grants.codecs().unwrap().bind(&context.tools).unwrap();
                     MockModel {

@@ -86,4 +86,13 @@ including overlapping matches. Existing regular UTF-8 files only, with one
 hardlink and a 128 KiB limit before and after. Edits preserve the inode; a
 cooperating file lock serializes calls. This is not atomic crash-safe editing
 or a CAS against non-cooperating editors; an I/O error can leave partial changes.
-Use version control and a trusted workspace. No creation, deletion or commands.
+Use version control and a trusted workspace. No deletion or commands.
+
+The same explicit write grant adds `workspace-create` for a relative path and
+UTF-8 text (128 KiB limit) in an existing directory. A temporary sibling file
+is written and synced, then published with Linux no-replace rename. Existing
+entries (including symlinks) are never overwritten. New files use mode 0600
+subject to umask. Publication can succeed even if directory sync subsequently
+fails; a crash before rename can leave a temporary file. No implicit directory
+creation. As with editing, a trusted workspace is required; directory handles
+retain authority if a directory is renamed by another process.
