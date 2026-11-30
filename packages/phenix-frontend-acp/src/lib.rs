@@ -156,12 +156,11 @@ impl Session {
                 )?)?;
                 cursor = position;
             }
-            if cursor < record.assistant.len() {
-                if let Some(update) =
+            if cursor < record.assistant.len()
+                && let Some(update) =
                     projection.event(AgentEvent::Delta(record.assistant[cursor..].to_owned()))?
-                {
-                    notify(update)?;
-                }
+            {
+                notify(update)?;
             }
         }
         Ok(())
