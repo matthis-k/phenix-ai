@@ -95,9 +95,9 @@ impl LocalFiles {
         let mut files = BTreeMap::new();
         let mut workspace = None;
         for spec in specs {
-            let (alias, path) = spec
-                .split_once('=')
-                .ok_or_else(|| io::Error::other("expected alias=/absolute/file or workspace=/absolute/root"))?;
+            let (alias, path) = spec.split_once('=').ok_or_else(|| {
+                io::Error::other("expected alias=/absolute/file or workspace=/absolute/root")
+            })?;
             if alias == "workspace" {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
@@ -171,7 +171,7 @@ fn workspace_environment(
     environment: Environment,
     root: &Path,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-    use phenix_agent::local::workspace::{LIST, READ, WORKSPACE, ReadWorkspace, Workspace};
+    use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
     if !std::fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::other("workspace root must be a real directory").into());
     }

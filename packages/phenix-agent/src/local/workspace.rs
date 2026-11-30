@@ -33,7 +33,10 @@ impl Workspace {
         if path.is_empty()
             || path.len() > 4096
             || path.chars().any(char::is_control)
-            || (path != "." && !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))))
+            || (path != "."
+                && !Path::new(path)
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_))))
         {
             return Err("expected a relative workspace path".into());
         }
@@ -116,7 +119,8 @@ mod tests {
 
     #[test]
     fn reads_and_lists_beneath_granted_handle_without_following_links() {
-        let parent = std::env::temp_dir().join(format!("phenix-workspace-test-{}", std::process::id()));
+        let parent =
+            std::env::temp_dir().join(format!("phenix-workspace-test-{}", std::process::id()));
         let root = parent.join("root");
         fs::create_dir(&parent).unwrap();
         fs::create_dir(&root).unwrap();
@@ -127,8 +131,18 @@ mod tests {
         symlink(&parent, root.join("escape")).unwrap();
         let workspace = Workspace::new(File::open(&root).unwrap()).unwrap();
         assert_eq!(workspace.read("nested/text").unwrap(), "contents");
-        assert_eq!(workspace.list(".").unwrap(), "\"escape\"\n\"link\"\n\"nested\"");
-        for path in ["../outside", "/etc/passwd", "link", "escape/outside", "nested", ""] {
+        assert_eq!(
+            workspace.list(".").unwrap(),
+            "\"escape\"\n\"link\"\n\"nested\""
+        );
+        for path in [
+            "../outside",
+            "/etc/passwd",
+            "link",
+            "escape/outside",
+            "nested",
+            "",
+        ] {
             assert!(workspace.read(path).is_err(), "{path}");
         }
         assert!(workspace.list("escape").is_err());
