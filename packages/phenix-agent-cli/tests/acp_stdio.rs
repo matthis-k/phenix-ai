@@ -162,3 +162,38 @@ fn persistent_session_load_replays_after_process_restart() {
     drop(second);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn acp_read_fixture_uses_real_granted_file_and_denies_missing_alias() {
+    let path = std::env::temp_dir().join(format!("phenix-acp-read-{}", std::process::id()));
+    std::fs::write(&path, "actual file contents").unwrap();
+    let grant = format!("notes={}", path.display());
+    let mut client = Client::with_args(&["acp-read-fixture", &grant]);
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    for (id, alias, status) in [(3, "notes", "completed"), (4, "missing", "failed")] {
+        let (answer, notices) = client.request(
+            id,
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": alias}]}),
+        );
+        assert_eq!(answer["result"]["stopReason"], "end_turn");
+        let finished = notices.iter().find(|notice| {
+            notice["update"]["sessionUpdate"] == "tool_call_update"
+        }).unwrap();
+        assert_eq!(finished["update"]["status"], status);
+        if alias == "notes" {
+            assert!(finished.to_string().contains("actual file contents"));
+        } else {
+            assert!(finished.to_string().contains("file alias not granted"));
+        }
+    }
+    drop(client);
+    std::fs::remove_file(path).unwrap();
+}

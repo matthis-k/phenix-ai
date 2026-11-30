@@ -1387,6 +1387,7 @@ dependencies = [
  "phenix-agent",
  "phenix-credentials",
  "phenix-frontend-acp",
+ "phenix-graph",
  "phenix-kernel",
  "phenix-provider-json",
  "phenix-provider-openai",

@@ -44,3 +44,19 @@ must use a trusted root and the same profile/provider configuration. Replay
 reconstructs text chunks from the durable transcript, not the original packet
 timing. Replay tool IDs are deterministic within replay but deliberately use
 a different namespace from live IDs; cancelled turns are not persisted.
+
+### Host-granted local tools
+
+The terminal and ACP OpenAI launchers accept optional `alias=/absolute/file`
+arguments after the key environment variable. The read-text plugin is selected
+only when grants are supplied; it receives pre-opened regular file handles
+and a 128 KiB read bound. The model sees aliases, not the configured paths.
+The launcher configuration and its filesystem paths must be trusted.
+
+```sh
+phenix-agent acp-openai local /private/session-root MODEL OPENAI_API_KEY notes=/absolute/notes.txt
+```
+
+The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
+exercises real file reads through ACP without using a network provider.
+This slice does not grant arbitrary directory traversal, writes or shell execution.

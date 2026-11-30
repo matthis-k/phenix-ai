@@ -3,10 +3,13 @@ use phenix_agent::{
     AgentEvent,
     conversation::{self, Conversation, TurnCodec},
     harness::{self, Composition, Environment},
+    local::{FILES, READ_TEXT, ReadableFiles, read_text},
+    mock::MockModel,
     model::fake::{self, FakeArguments},
     tools::Tool,
 };
 use phenix_credentials::EnvironmentSecret;
+use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
 use phenix_provider_openai::Limits;
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
@@ -14,12 +17,12 @@ use std::{
     collections::BTreeMap,
     error::Error,
     io::{self, BufRead, Write},
-    path::Path,
     fs::File,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <key-environment-variable>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable> [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <key-environment-variable> [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -81,25 +84,120 @@ fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Sen
     })
 }
 
+/// Launcher-owned file grants. The model only receives alias names and the
+/// read-only capability; neither the model nor ACP may open a path.
+struct LocalFiles {
+    files: BTreeMap<String, PathBuf>,
+}
+
+impl LocalFiles {
+    fn parse(specs: &[String]) -> io::Result<Self> {
+        let mut files = BTreeMap::new();
+        for spec in specs {
+            let (alias, path) = spec
+                .split_once('=')
+                .ok_or_else(|| io::Error::other("expected alias=/absolute/file"))?;
+            if alias.is_empty()
+                || alias.len() > 64
+                || !alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || !Path::new(path).is_absolute()
+                || files.contains_key(alias)
+                || files.len() >= 32
+            {
+                return Err(io::Error::other("invalid or duplicate file grant"));
+            }
+            files.insert(alias.to_owned(), PathBuf::from(path));
+        }
+        Ok(Self { files })
+    }
+
+    fn environment(&self) -> Result<Environment, Box<dyn Error + Send + Sync>> {
+        if self.files.is_empty() {
+            return Ok(Environment::new());
+        }
+        let mut opened = BTreeMap::new();
+        for (alias, path) in &self.files {
+            // The launcher configuration is trusted, but accidental special
+            // files (devices, pipes and sockets) are not useful read grants.
+            if !std::fs::metadata(path)?.is_file() {
+                return Err(io::Error::other("file grant must target a regular file").into());
+            }
+            let file = File::open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("file grant changed type").into());
+            }
+            opened.insert(alias.clone(), file);
+        }
+        let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(
+            FILES,
+            ReadableFiles::new(opened, 128 * 1024),
+        )])?;
+        let names = self.files.keys().cloned().collect::<Vec<_>>().join(", ");
+        let tool = read_text().description(format!("Read UTF-8 text from a granted alias. Available aliases: {names}"));
+        Ok(Environment::new().with_plugin(
+            "phenix-tools.env.local.files",
+            tool,
+            BTreeMap::from([(READ_TEXT.into(), resources)]),
+        ))
+    }
+
+    fn codecs(&self) -> Result<Codecs, Box<dyn Error + Send + Sync>> {
+        let mut codecs = Codecs::new();
+        if !self.files.is_empty() {
+            codecs.register(phenix_provider_json::text())?;
+        }
+        Ok(codecs)
+    }
+}
+
+fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + Sync>> {
+    phenix_frontend_acp::serve(false, move |_, _, _| {
+        let conversation = history(":memory:")?;
+        let local = files.environment()?;
+        let host = harness::compose(
+            |context| MockModel {
+                tool_by_prompt: files
+                    .files
+                    .keys()
+                    .map(|alias| (alias.clone(), READ_TEXT.into()))
+                    .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
+                    .collect(),
+                available_tools: context.tools["local"].clone(),
+                ..Default::default()
+            },
+            local,
+            BTreeMap::new(),
+            Composition {
+                extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
+                ..Default::default()
+            },
+        )?;
+        Ok(phenix_frontend_acp::Session::new(host, conversation))
+    })
+}
+
 fn openai_host(
     conversation: &Conversation,
     model: &str,
     key_variable: &str,
+    files: &LocalFiles,
     composition: Composition,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let credentials = Arc::new(EnvironmentSecret::new(key_variable)?);
+    let environment = files.environment()?;
+    let codecs = files.codecs()?;
     harness::try_compose(
         |context| {
             phenix_provider_openai::provider(
                 model.to_owned(),
                 conversation.context(context.clone()),
                 credentials,
-                Codecs::new(),
+                codecs,
                 Limits::default(),
             )
             .map_err(|error| io::Error::other(error.to_string()).into())
         },
-        Environment::new(),
+        environment,
         BTreeMap::new(),
         composition,
     )
@@ -175,6 +273,7 @@ fn run_acp_openai(
     root: &Path,
     model: &str,
     key_variable: &str,
+    files: LocalFiles,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
     if model.trim().is_empty() {
@@ -187,6 +286,7 @@ fn run_acp_openai(
             &conversation,
             model,
             key_variable,
+            &files,
             Composition {
                 extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
@@ -197,7 +297,7 @@ fn run_acp_openai(
 }
 
 #[cfg(not(unix))]
-fn run_acp_openai(_: &Path, _: &str, _: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp_openai(_: &Path, _: &str, _: &str, _: LocalFiles) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
 
@@ -212,11 +312,16 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return run_acp(profile, Some(Path::new(root)));
     }
-    if let [frontend, profile, root, model, key_variable] = args
+    if let [frontend, rest @ ..] = args
+        && frontend == "acp-read-fixture"
+    {
+        return run_acp_read_fixture(LocalFiles::parse(rest)?);
+    }
+    if let [frontend, profile, root, model, key_variable, grants @ ..] = args
         && frontend == "acp-openai"
         && profile == "local"
     {
-        return run_acp_openai(Path::new(root), model, key_variable);
+        return run_acp_openai(Path::new(root), model, key_variable, LocalFiles::parse(grants)?);
     }
     let (backend, profile, path) = match args {
         [backend, profile, path]
@@ -224,7 +329,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         {
             (backend, profile, path)
         }
-        [backend, profile, path, model, _]
+        [backend, profile, path, model, _, ..]
             if backend == "openai" && profile == "local" && !model.trim().is_empty() =>
         {
             (backend, profile, path)
@@ -255,7 +360,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             composition,
         )?
     } else {
-        openai_host(&conversation, &args[3], &args[4], composition)?
+        openai_host(&conversation, &args[3], &args[4], &LocalFiles::parse(&args[5..])?, composition)?
     };
     let generation = host
         .active()
