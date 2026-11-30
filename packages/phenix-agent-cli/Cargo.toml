@@ -1,0 +1,15 @@
+[package]
+name = "phenix-agent-cli"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "phenix-agent"
+path = "src/main.rs"
+
+[dependencies]
+phenix-agent = { path = "../phenix-agent" }
+phenix-credentials = { path = "../phenix-credentials" }
+phenix-provider-json = { path = "../phenix-provider-json" }
+phenix-provider-openai = { path = "../phenix-provider-openai" }
+phenix-storage = { path = "../phenix-storage" }

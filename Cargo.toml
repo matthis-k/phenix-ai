@@ -10,6 +10,7 @@ members = [
   "packages/phenix-storage-plugin",
   "packages/phenix-kernel",
   "packages/phenix-agent",
+  "packages/phenix-agent-cli",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",
   "packages/phenix-provider-openai",

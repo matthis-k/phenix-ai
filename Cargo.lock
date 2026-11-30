@@ -1044,6 +1044,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "phenix-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-credentials",
+ "phenix-provider-json",
+ "phenix-provider-openai",
+ "phenix-storage",
+]
+
+[[package]]
 name = "phenix-credentials"
 version = "0.1.0"
 dependencies = [

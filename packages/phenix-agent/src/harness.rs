@@ -111,7 +111,7 @@ impl PluginInstance for HostPlugin {
     }
 }
 
-type ModelFactory<'a> = Box<dyn FnOnce(&ModelContext) -> HostPlugin + 'a>;
+type ModelFactory<'a> = Box<dyn FnOnce(&ModelContext) -> Result<HostPlugin, CallbackError> + 'a>;
 
 /// Host-configured candidates, each with an ordinary plugin identity.
 /// Factories receive the same selected model-visible context.
@@ -126,13 +126,24 @@ impl<'a> Models<'a> {
     }
 
     pub fn with_provider<M: PluginInstance + 'static>(
-        mut self,
+        self,
         owner: impl Into<String>,
         factory: impl FnOnce(&ModelContext) -> M + 'a,
     ) -> Self {
+        self.try_with_provider(owner, move |context| Ok(factory(context)))
+    }
+
+    /// Fallible host configuration does not require panicking in a factory.
+    pub fn try_with_provider<M: PluginInstance + 'static>(
+        mut self,
+        owner: impl Into<String>,
+        factory: impl FnOnce(&ModelContext) -> Result<M, CallbackError> + 'a,
+    ) -> Self {
         self.candidates.push((
             owner.into(),
-            Box::new(move |context| HostPlugin(Box::new(factory(context)))),
+            Box::new(move |context| {
+                factory(context).map(|instance| HostPlugin(Box::new(instance)))
+            }),
         ));
         self
     }
@@ -145,8 +156,23 @@ pub fn compose<M: PluginInstance + 'static>(
     additional: BTreeMap<String, Environment>,
     composition: Composition,
 ) -> Result<KernelHost, CallbackError> {
+    try_compose(
+        |context| Ok(make_model(context)),
+        local,
+        additional,
+        composition,
+    )
+}
+
+/// Fallible variant of the same single-candidate composition path.
+pub fn try_compose<M: PluginInstance + 'static>(
+    make_model: impl FnOnce(&ModelContext) -> Result<M, CallbackError>,
+    local: Environment,
+    additional: BTreeMap<String, Environment>,
+    composition: Composition,
+) -> Result<KernelHost, CallbackError> {
     compose_selected(
-        Models::new().with_provider(MODEL, make_model),
+        Models::new().try_with_provider(MODEL, make_model),
         ModelSelection::default(),
         local,
         additional,
@@ -294,7 +320,9 @@ pub fn compose_selected(
     }
     let model_stages = model_factories
         .into_iter()
-        .map(|(key, factory)| host.plugins().prepare_load(&key, factory(&context)))
+        .map(|(key, factory)| -> Result<_, CallbackError> {
+            Ok(host.plugins().prepare_load(&key, factory(&context)?)?)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let snapshots = host.plugins().candidate_snapshots(&model_stages)?;
     let model_offer = selection.select(snapshots)?.component;

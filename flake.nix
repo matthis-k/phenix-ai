@@ -127,6 +127,7 @@
         || name == "phenix-storage-graph"
         || name == "phenix-storage-plugin"
         || name == "phenix-agent"
+        || name == "phenix-agent-cli"
         || lib.hasPrefix "phenix-credentials" name
         || lib.hasPrefix "phenix-provider-" name
       ) allPackages;
@@ -158,6 +159,18 @@
           "$out/bin/kernel-smoke"
         '';
       };
+      packages.${system}.phenix-agent = mkRust {
+        name = "agent-cli";
+        packages = [ "phenix-agent-cli" ];
+        release = true;
+        command = "cargo build --locked --offline -p phenix-agent-cli --release";
+        installPhase = ''
+          mkdir -p "$out/bin"
+          install -m755 target/release/phenix-agent "$out/bin/phenix-agent"
+          printf 'smoke\n' | "$out/bin/phenix-agent" fake local :memory:
+          printf 'smoke\n' | "$out/bin/phenix-agent" fake advanced :memory:
+        '';
+      };
       checks.${system} = {
         docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           python3 ${./ci/check-doc-links.py} ${docSource}
@@ -168,6 +181,7 @@
           touch $out
         '';
         kernel-smoke = self.packages.${system}.kernel-smoke;
+        agent-cli = self.packages.${system}.phenix-agent;
         format =
           pkgs.runCommand "phenix-format"
             {
