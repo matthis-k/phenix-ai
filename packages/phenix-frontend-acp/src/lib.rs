@@ -28,6 +28,7 @@ const INPUT: &str = "acp-sdk-prompt";
 const IMPORT: ImportSpec = ImportSpec::new("prompt", CONTRACTS_PLUGIN, PROMPT_CONTRACT);
 
 /// Only validated protocol content can construct this ingress payload.
+#[derive(Clone)]
 struct PromptText(String);
 
 struct AcpFrontend;
