@@ -9,6 +9,7 @@ use crate::{
     harness::Extension,
     model::context::{ContextSource, ModelContext},
 };
+use phenix_graph::process::CompletedStep;
 use phenix_graph::{
     ContractValue, Failure, OutputKey,
     compose::{NetworkPatch, PatchBuilder, PatchComponent},
@@ -16,7 +17,6 @@ use phenix_graph::{
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
 use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Codec, Error, Schema, Session};
-use phenix_graph::process::CompletedStep;
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The failure is absent on success. No live invocation or provider handle
@@ -254,9 +254,10 @@ impl Conversation {
                         turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                     }
                     TurnPoll::Waiting => {
-                        return Err(
-                            std::io::Error::other("turn requires an external wake or worker").into(),
-                        );
+                        return Err(std::io::Error::other(
+                            "turn requires an external wake or worker",
+                        )
+                        .into());
                     }
                     TurnPoll::Complete => return Ok(()),
                     TurnPoll::Observation { .. } => unreachable!("internal feedback capture"),
@@ -337,7 +338,8 @@ impl ConversationTurn<'_> {
                     return Ok(TurnPoll::Events(events));
                 }
                 TurnPoll::Observation { packet, .. } => {
-                    let Some(ModelInput::ToolResult(result)) = packet.value().borrow::<ModelInput>()
+                    let Some(ModelInput::ToolResult(result)) =
+                        packet.value().borrow::<ModelInput>()
                     else {
                         return Err(std::io::Error::other("expected correlated tool result").into());
                     };
@@ -366,9 +368,10 @@ impl ConversationTurn<'_> {
                         self.requested.drain(..).zip(self.completed.drain(..))
                     {
                         if call != actual {
-                            return Err(
-                                std::io::Error::other("conversation tool feedback mismatch").into()
-                            );
+                            return Err(std::io::Error::other(
+                                "conversation tool feedback mismatch",
+                            )
+                            .into());
                         }
                         record.tools.push(ToolExchange {
                             position,

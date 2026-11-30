@@ -243,9 +243,8 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
             match turn.poll().unwrap() {
                 TurnPoll::Events(_) => assert_eq!(history.load().unwrap(), before),
                 TurnPoll::Job(job) => {
-                    let completion = std::thread::scope(|scope| {
-                        scope.spawn(move || job.run()).join().unwrap()
-                    });
+                    let completion =
+                        std::thread::scope(|scope| scope.spawn(move || job.run()).join().unwrap());
                     assert!(turn.complete_job(completion).is_ok());
                     assert_eq!(history.load().unwrap(), before);
                 }

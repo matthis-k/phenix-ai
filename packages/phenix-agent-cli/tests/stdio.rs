@@ -12,12 +12,7 @@ fn executable_runs_both_profiles_over_stdio() {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"ab\ncd\n")
-            .unwrap();
+        child.stdin.take().unwrap().write_all(b"ab\ncd\n").unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"fake: abab\nfake: cdcd\n");

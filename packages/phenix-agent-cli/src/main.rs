@@ -19,7 +19,7 @@ use std::{
 
 const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>";
 
-fn history(path: &str) -> Result<Conversation, Box<dyn Error>> {
+fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
     if path == ":memory:" {
         registry.mount_memory("conversation")?;
@@ -44,9 +44,11 @@ fn fixture_tools() -> Environment {
     }))
 }
 
-fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     let (backend, profile, path) = match args {
-        [backend, profile, path] if backend == "fake" && matches!(profile.as_str(), "local" | "advanced") => {
+        [backend, profile, path]
+            if backend == "fake" && matches!(profile.as_str(), "local" | "advanced") =>
+        {
             (backend, profile, path)
         }
         [backend, profile, path, model, _]
@@ -110,10 +112,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         let mut write_result = Ok(());
         conversation.run_turn(&generation, prompt, 4096, |event| {
-            if let AgentEvent::Delta(text) = event {
-                if write_result.is_ok() {
-                    write_result = output.write_all(text.as_bytes()).and_then(|()| output.flush());
-                }
+            if let AgentEvent::Delta(text) = event
+                && write_result.is_ok()
+            {
+                write_result = output
+                    .write_all(text.as_bytes())
+                    .and_then(|()| output.flush());
             }
         })?;
         write_result?;
@@ -124,7 +128,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         println!("{USAGE}");
