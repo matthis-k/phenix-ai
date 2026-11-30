@@ -54,7 +54,9 @@ impl ChatEndpoint {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             || !endpoint.starts_with("https://")
             || endpoint[8..].is_empty()
-            || endpoint.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            || endpoint
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
             || endpoint.contains(['@', '#', '?'])
         {
             return Err(fail("invalid trusted Chat Completions endpoint"));
@@ -91,7 +93,14 @@ pub fn provider(
     codecs: Codecs,
     limits: Limits,
 ) -> Result<Model, Failure> {
-    chat_provider(ChatEndpoint::OPENAI, model, context, credentials, codecs, limits)
+    chat_provider(
+        ChatEndpoint::OPENAI,
+        model,
+        context,
+        credentials,
+        codecs,
+        limits,
+    )
 }
 
 /// Reuse the protocol adapter without identifying every provider as OpenAI.
@@ -212,9 +221,17 @@ mod tests {
     fn endpoint_declarations_are_distinct_and_https_only() {
         assert_eq!(ChatEndpoint::OPENAI.provider_id(), "openai");
         assert_eq!(ChatEndpoint::OPENROUTER.provider_id(), "openrouter");
-        assert_ne!(ChatEndpoint::OPENAI.endpoint, ChatEndpoint::OPENROUTER.endpoint);
+        assert_ne!(
+            ChatEndpoint::OPENAI.endpoint,
+            ChatEndpoint::OPENROUTER.endpoint
+        );
         assert!(ChatEndpoint::new("custom", "https://example.org/v1/chat/completions").is_ok());
-        for invalid in ["http://example.org", "https://", "https://user@example.org", "https://example.org?key=secret"] {
+        for invalid in [
+            "http://example.org",
+            "https://",
+            "https://user@example.org",
+            "https://example.org?key=secret",
+        ] {
             assert!(ChatEndpoint::new("custom", invalid).is_err());
         }
     }
