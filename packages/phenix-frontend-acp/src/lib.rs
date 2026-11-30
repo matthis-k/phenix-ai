@@ -13,12 +13,12 @@ use phenix_kernel::{Contribution, ImportSpec, Key, host::KernelHost};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::num::NonZeroUsize;
 
-use agent_client_protocol as acp;
 use acp::schema::v1::{
     ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionNotification, SessionUpdate,
     StopReason, TextContent, ToolCall as WireToolCall, ToolCallContent, ToolCallStatus,
     ToolCallUpdate, ToolCallUpdateFields,
 };
+use agent_client_protocol as acp;
 
 mod transport;
 pub use transport::serve;
@@ -126,9 +126,15 @@ impl Session {
         if cancelled() {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
-        self.turn_number = self.turn_number.checked_add(1).ok_or_else(|| internal("turn limit"))?;
+        self.turn_number = self
+            .turn_number
+            .checked_add(1)
+            .ok_or_else(|| internal("turn limit"))?;
         let mut projection = Projection::new(session, self.turn_number);
-        let generation = self.host.active().ok_or_else(|| internal("no active composition"))?;
+        let generation = self
+            .host
+            .active()
+            .ok_or_else(|| internal("no active composition"))?;
         let ingress = generation
             .compiled()
             .bind_ingress(INPUT, InputKey::<PromptText>::new(INPUT))
@@ -191,7 +197,12 @@ struct Projection {
 
 impl Projection {
     fn new(session: String, turn: u64) -> Self {
-        Self { session, turn, sequence: 0, pending: None }
+        Self {
+            session,
+            turn,
+            sequence: 0,
+            pending: None,
+        }
     }
 
     fn notification(&self, update: SessionUpdate) -> SessionNotification {
@@ -211,7 +222,9 @@ impl Projection {
                 let id = format!("{}:{}", self.turn, self.sequence);
                 let title = format!("{} ({})", call.name, call.environment);
                 self.pending = Some((id.clone(), call));
-                SessionUpdate::ToolCall(WireToolCall::new(id, title).status(ToolCallStatus::Pending))
+                SessionUpdate::ToolCall(
+                    WireToolCall::new(id, title).status(ToolCallStatus::Pending),
+                )
             }
             AgentEvent::ModelInfo(_) | AgentEvent::ProviderStatus(_) | AgentEvent::Completed => {
                 return Ok(None);
@@ -221,20 +234,33 @@ impl Projection {
     }
 
     fn finished(&mut self, result: ToolResult) -> acp::Result<SessionNotification> {
-        let (id, call) = self.pending.take().ok_or_else(|| internal("unsolicited tool result"))?;
+        let (id, call) = self
+            .pending
+            .take()
+            .ok_or_else(|| internal("unsolicited tool result"))?;
         if &call != result.invocation().call() {
             return Err(internal("mismatched tool result"));
         }
         let (status, text) = match result.outcome() {
             ToolOutcome::Succeeded { output } => (
                 ToolCallStatus::Completed,
-                output.as_text().unwrap_or("Structured tool result").to_owned(),
+                output
+                    .as_text()
+                    .unwrap_or("Structured tool result")
+                    .to_owned(),
             ),
             ToolOutcome::Failed { reason, .. } => (ToolCallStatus::Failed, reason.clone()),
         };
-        let fields = ToolCallUpdateFields::new()
-            .status(status)
-            .content(vec![ToolCallContent::from(ContentBlock::Text(TextContent::new(text)))]);
-        Ok(self.notification(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id, fields))))
+        let fields =
+            ToolCallUpdateFields::new()
+                .status(status)
+                .content(vec![ToolCallContent::from(ContentBlock::Text(
+                    TextContent::new(text),
+                ))]);
+        Ok(
+            self.notification(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                id, fields,
+            ))),
+        )
     }
 }

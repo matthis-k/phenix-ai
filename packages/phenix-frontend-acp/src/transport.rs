@@ -29,7 +29,12 @@ type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 enum Command {
     Initialize(InitializeRequest, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
-    Prompt(PromptRequest, Responder<PromptResponse>, Peer, Arc<AtomicBool>),
+    Prompt(
+        PromptRequest,
+        Responder<PromptResponse>,
+        Peer,
+        Arc<AtomicBool>,
+    ),
 }
 
 impl Command {
@@ -57,7 +62,11 @@ fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
     loop {
         let buffer = input.fill_buf()?;
         if buffer.is_empty() {
-            return if line.is_empty() { Ok(None) } else { Err(io::Error::other("unterminated ACP frame")) };
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Err(io::Error::other("unterminated ACP frame"))
+            };
         }
         let end = buffer.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(buffer.len(), |index| index + 1);
@@ -110,7 +119,9 @@ fn stdio(closed: Arc<AtomicBool>) -> impl acp::ConnectTo<Agent> {
 /// an explicitly authorized session factory. Cancellation is cooperative
 /// between native owned jobs; a running blocking job is not preempted.
 /// No session/load capability or remote client tool access is advertised.
-pub fn serve(mut make_session: impl FnMut(&Path) -> Result<Session, CallbackError>) -> Result<(), CallbackError> {
+pub fn serve(
+    mut make_session: impl FnMut(&Path) -> Result<Session, CallbackError>,
+) -> Result<(), CallbackError> {
     let (tx, rx) = sync_channel(16);
     let pending: Pending = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
@@ -138,7 +149,9 @@ pub fn serve(mut make_session: impl FnMut(&Path) -> Result<Session, CallbackErro
         .on_receive_request(
             async move |request: PromptRequest, reply, peer| {
                 let flag = Arc::new(AtomicBool::new(false));
-                let mut slot = admission.lock().map_err(|_| internal("admission unavailable"))?;
+                let mut slot = admission
+                    .lock()
+                    .map_err(|_| internal("admission unavailable"))?;
                 if slot.is_some() {
                     return reply.respond_with_error(invalid("another prompt is active"));
                 }
@@ -155,7 +168,9 @@ pub fn serve(mut make_session: impl FnMut(&Path) -> Result<Session, CallbackErro
         )
         .on_receive_notification(
             async move |notice: CancelNotification, _peer| {
-                let slot = cancellation.lock().map_err(|_| internal("admission unavailable"))?;
+                let slot = cancellation
+                    .lock()
+                    .map_err(|_| internal("admission unavailable"))?;
                 if let Some((session, flag)) = slot.as_ref()
                     && session == &notice.session_id.to_string()
                 {
@@ -204,14 +219,18 @@ pub fn serve(mut make_session: impl FnMut(&Path) -> Result<Session, CallbackErro
                     || !request.mcp_servers.is_empty()
                     || !request.additional_directories.is_empty()
                 {
-                    Err(invalid("unsupported session configuration or session limit"))
+                    Err(invalid(
+                        "unsupported session configuration or session limit",
+                    ))
                 } else {
-                    make_session(&request.cwd).map_err(|_| internal("session creation failed")).map(|session| {
-                        next += 1;
-                        let id = format!("session-{next}");
-                        sessions.insert(id.clone(), session);
-                        NewSessionResponse::new(id)
-                    })
+                    make_session(&request.cwd)
+                        .map_err(|_| internal("session creation failed"))
+                        .map(|session| {
+                            next += 1;
+                            let id = format!("session-{next}");
+                            sessions.insert(id.clone(), session);
+                            NewSessionResponse::new(id)
+                        })
                 };
                 let _ = reply.respond_with_result(result);
             }
@@ -237,7 +256,8 @@ pub fn serve(mut make_session: impl FnMut(&Path) -> Result<Session, CallbackErro
     drop(sessions);
     drop(tx);
     drop(rx);
-    wire.join().map_err(|_| io::Error::other("ACP transport panicked"))??;
+    wire.join()
+        .map_err(|_| io::Error::other("ACP transport panicked"))??;
     Ok(())
 }
 

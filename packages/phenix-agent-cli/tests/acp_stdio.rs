@@ -72,11 +72,7 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
             json!({"protocolVersion": 1, "clientCapabilities": {}}),
         );
         assert_eq!(init["result"]["protocolVersion"], 1);
-        let (new, _) = client.request(
-            2,
-            "session/new",
-            json!({"cwd": "/", "mcpServers": []}),
-        );
+        let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
         let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
         let mut previous = None;
         for (id, text) in [(3, "ab"), (4, "cd")] {
