@@ -198,6 +198,17 @@ mod tests {
         .unwrap();
     }
 
+    // This is application acceptance policy, not a provider parser. A
+    // synthetic End event or EOF alone cannot authorize a tool or commit.
+    fn accepted(end: &StreamEnd) -> bool {
+        let calls = end.captured_tool_calls().map_or(0, |calls| calls.len());
+        match end.captured_stop_reason.as_ref().map(|reason| reason.raw()) {
+            Some("stop" | "end_turn" | "stop_sequence") => calls == 0,
+            Some("tool_calls" | "tool_use") => calls == 1,
+            _ => false,
+        }
+    }
+
     async fn collect(
         client: &Client,
         target: ServiceTarget,
@@ -229,7 +240,7 @@ mod tests {
         }
         assert_eq!(text, TEXT);
         let end = terminal.expect("SDK must expose a terminal event");
-        assert!(end.captured_stop_reason.is_some());
+        assert!(accepted(&end), "unacceptable terminal stop");
         assert!(end.captured_usage.is_some());
         end
     }
@@ -336,10 +347,69 @@ mod tests {
         });
         let client = client();
         let result = client.exec_chat_stream(target, ChatRequest::from_user("no redirect"), None).await;
-        match result {
-            Err(_) => {}
-            Ok(mut response) => assert!(matches!(response.stream.next().await, Some(Err(_)))),
+        if let Ok(mut response) = result {
+            while let Some(item) = response.stream.next().await {
+                match item {
+                    Err(_) => break,
+                    Ok(ChatStreamEvent::End(end)) => {
+                        assert!(!accepted(&end), "redirect accepted as completed turn");
+                    }
+                    Ok(ChatStreamEvent::Chunk(_)) => panic!("redirect produced model text"),
+                    _ => {}
+                }
+            }
         }
         tokio::task::spawn_blocking(move || fixture.join().unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_limited_streams_cannot_authorize_completion() {
+        for (kind, body) in [
+            (AdapterKind::OpenAI, openai(json!({"content": TEXT}), Value::Null)),
+            (
+                AdapterKind::OpenAI,
+                format!("{}data: [DONE]\n\n", openai(json!({"content": TEXT}), json!("length"))),
+            ),
+            (
+                AdapterKind::Anthropic,
+                event("message_start", json!({
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg_fixture", "type": "message", "role": "assistant",
+                        "model": "fixture-model", "content": [], "stop_reason": null,
+                        "stop_sequence": null, "usage": {"input_tokens": 12, "output_tokens": 1}
+                    }
+                })),
+            ),
+            (AdapterKind::OpenAI, String::new()),
+        ] {
+            let listener = listener();
+            let target = target(&listener, kind);
+            let fixture = thread::spawn(move || {
+                let mut socket = accept(&listener);
+                request(&mut socket, kind);
+                reply(&mut socket, &body);
+            });
+            let client = client();
+            let options = ChatOptions::default()
+                .with_capture_content(true)
+                .with_capture_tool_calls(true)
+                .with_capture_usage(true);
+            if let Ok(mut response) = client
+                .exec_chat_stream(target, ChatRequest::from_user("incomplete"), Some(&options))
+                .await
+            {
+                while let Some(item) = response.stream.next().await {
+                    match item {
+                        Err(_) => break,
+                        Ok(ChatStreamEvent::End(end)) => {
+                            assert!(!accepted(&end), "incomplete or limited stream accepted");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            fixture.join().unwrap();
+        }
     }
 }

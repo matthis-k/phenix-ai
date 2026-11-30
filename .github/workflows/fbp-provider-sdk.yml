@@ -20,17 +20,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
-      - name: Resolve and capture candidate SDK lock
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f verification/provider-sdk/Cargo.lock ]; then
-            nix develop --command cargo generate-lockfile --manifest-path verification/provider-sdk/Cargo.toml
-            echo "SDK_VERIFIER_LOCK_BEGIN"
-            cat verification/provider-sdk/Cargo.lock
-            echo "SDK_VERIFIER_LOCK_END"
-          fi
-          sha256sum verification/provider-sdk/Cargo.lock
+      - name: Record checked-in SDK lock
+        run: sha256sum verification/provider-sdk/Cargo.lock
       - name: Run isolated local protocol fixtures
         run: nix develop --command cargo test --manifest-path verification/provider-sdk/Cargo.toml --locked -- --nocapture
       - name: Archive exact candidate lock
