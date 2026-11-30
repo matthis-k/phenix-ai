@@ -160,11 +160,7 @@ fn run_acp_openai(
 }
 
 #[cfg(not(unix))]
-fn run_acp_openai(
-    _: &Path,
-    _: &str,
-    _: &str,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp_openai(_: &Path, _: &str, _: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
 
@@ -263,15 +259,19 @@ mod tests {
 
     #[test]
     fn acp_session_storage_refuses_shared_roots_and_isolates_sessions() {
-        let root = std::env::temp_dir().join(format!(
-            "phenix-acp-private-test-{}",
-            std::process::id()
-        ));
-        std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("phenix-acp-private-test-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
         let first = private_session_directory(&root, 1).unwrap();
         let second = private_session_directory(&root, 2).unwrap();
         assert_ne!(first, second);
-        assert_eq!(std::fs::metadata(first).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(
+            std::fs::metadata(first).unwrap().permissions().mode() & 0o077,
+            0
+        );
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(private_session_directory(&root, 3).is_err());
         std::fs::remove_dir_all(root).unwrap();
