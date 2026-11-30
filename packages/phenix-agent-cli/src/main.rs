@@ -8,7 +8,7 @@ use phenix_agent::{
     model::fake::{self, FakeArguments},
     tools::Tool,
 };
-use phenix_credentials::EnvironmentSecret;
+mod credentials;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
 use phenix_provider_openai::Limits;
@@ -19,10 +19,9 @@ use std::{
     fs::File,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable> [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <key-environment-variable> [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -183,11 +182,11 @@ fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + 
 fn openai_host(
     conversation: &Conversation,
     model: &str,
-    key_variable: &str,
+    credential_source: &str,
     files: &LocalFiles,
     composition: Composition,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
-    let credentials = Arc::new(EnvironmentSecret::new(key_variable)?);
+    let credentials = credentials::source(credential_source)?;
     let environment = files.environment()?;
     let codecs = files.codecs()?;
     harness::try_compose(
@@ -282,20 +281,20 @@ fn session_history(
 fn run_acp_openai(
     root: &Path,
     model: &str,
-    key_variable: &str,
+    credential_source: &str,
     files: LocalFiles,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
     if model.trim().is_empty() {
         return Err(io::Error::other("model must not be empty").into());
     }
-    EnvironmentSecret::new(key_variable)?;
+    credentials::source(credential_source)?;
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
         let host = openai_host(
             &conversation,
             model,
-            key_variable,
+            credential_source,
             &files,
             Composition {
                 extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
@@ -317,6 +316,11 @@ fn run_acp_openai(
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if let [command, action, slot] = args
+        && command == "credential"
+    {
+        return credentials::manage(action, slot);
+    }
     if let [frontend, profile] = args
         && frontend == "acp-fake"
     {
@@ -332,14 +336,14 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return run_acp_read_fixture(LocalFiles::parse(rest)?);
     }
-    if let [frontend, profile, root, model, key_variable, grants @ ..] = args
+    if let [frontend, profile, root, model, credential_source, grants @ ..] = args
         && frontend == "acp-openai"
         && profile == "local"
     {
         return run_acp_openai(
             Path::new(root),
             model,
-            key_variable,
+            credential_source,
             LocalFiles::parse(grants)?,
         );
     }

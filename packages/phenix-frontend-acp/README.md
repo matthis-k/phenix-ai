@@ -16,21 +16,21 @@ phenix-agent acp-fake advanced
 
 These are stdio ACP agents, not interactive terminal commands. This first
 slice supports initialize, session/new, session/prompt and session/cancel.
-Session histories are isolated in memory in the fixture; session/load,
-physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
+The default fixture has in-memory history; persistent fixtures support session/load.
+Physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
 implicitly granting access. P2 uses the same frontend without special wiring.
 
-For a real OpenAI model, select an explicit environment key source and a
+For a real OpenAI model, select an explicit credential source and a
 launcher-owned private directory on Unix:
 
 ```sh
 mkdir -m 700 -p "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
-phenix-agent acp-openai local "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions" MODEL OPENAI_API_KEY
+phenix-agent acp-openai local "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions" MODEL env:OPENAI_API_KEY
 ```
 
 Each ACP session receives its own SQLite conversation under a newly created
 private directory. No client-controlled working directory or session ID is
-used as a storage path. Provider selection via ACP and real local tools are not enabled by this launcher yet.
+used as a storage path. Provider selection via ACP is not enabled; local file tools require explicit grants.
 
 Persistent fixtures accept an optional private session root:
 ```sh
@@ -54,7 +54,7 @@ and a 128 KiB read bound. The model sees aliases, not the configured paths.
 The launcher configuration and its filesystem paths must be trusted.
 
 ```sh
-phenix-agent acp-openai local /private/session-root MODEL OPENAI_API_KEY notes=/absolute/notes.txt
+phenix-agent acp-openai local /private/session-root MODEL env:OPENAI_API_KEY notes=/absolute/notes.txt
 ```
 
 The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
@@ -66,3 +66,5 @@ A cancellation retires the request without waiting for a blocked job to
 return. Stale completions and their resources are disposed on the worker;
 queued cancelled jobs are skipped. A running native callback or remote
 operation is not forcibly stopped, and subsequent work can wait for it.
+
+The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.

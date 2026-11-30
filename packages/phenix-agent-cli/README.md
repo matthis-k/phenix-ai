@@ -16,10 +16,10 @@ printf 'hello\n' | ./result/bin/phenix-agent fake advanced :memory:
 ```
 
 Real OpenAI text inference uses an explicitly selected model, existing
-environment variable name and conversation SQLite path:
+credential source and conversation SQLite path:
 
 ```sh
-./result/bin/phenix-agent openai local ./conversation.sqlite MODEL OPENAI_API_KEY
+./result/bin/phenix-agent openai local ./conversation.sqlite MODEL env:OPENAI_API_KEY
 ```
 
 Use a private directory for the database; it contains plaintext prompts and
@@ -28,6 +28,22 @@ database. The real-provider mode has no tool grants by default, no remote
 environment, and no automatic credential fallback. Provider access is billed
 according to the configured API account, not a ChatGPT subscription.
 
-This is a synchronous native driver, not a production ACP launcher or a
-cancellable worker reactor. The protocol adapter must reuse the same native
-turn and conversation contracts rather than parse this terminal output.
+The terminal frontend remains synchronous. The independent ACP frontend uses
+the same native turn and conversation contracts, not terminal text parsing.
+
+### Credential sources
+
+Select exactly one source for either frontend:
+
+- `env:OPENAI_API_KEY`: read the named environment variable per provider request.
+- `file:/absolute/private-directory/key`: Unix private file slot, plaintext at
+  rest; use a trusted directory with mode 0700.
+- `keyring:openai.personal`: Linux Secret Service slot; requires an unlocked
+  desktop keyring.
+
+Store or rotate a key by piping its exact bytes (no newline) from a trusted
+secret prompt to `phenix-agent credential save <source>`. The command refuses
+interactive stdin so it does not echo typed secrets. Do not put keys in
+command-line arguments. Remove a stored key with
+`phenix-agent credential clear <source>`. Neither command accepts env sources.
+No fallback, automatic login or OAuth provider flow is implied.
