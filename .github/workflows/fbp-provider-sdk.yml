@@ -1,0 +1,42 @@
+name: "FBP Provider SDK Acceptance"
+on:
+  pull_request:
+    paths:
+      - "verification/provider-sdk/**"
+      - ".github/workflows/fbp-provider-sdk.yml"
+      - "packages/phenix-provider-json/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-protocols:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Resolve and capture candidate SDK lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f verification/provider-sdk/Cargo.lock ]; then
+            nix develop --command cargo generate-lockfile --manifest-path verification/provider-sdk/Cargo.toml
+            echo "SDK_VERIFIER_LOCK_BEGIN"
+            cat verification/provider-sdk/Cargo.lock
+            echo "SDK_VERIFIER_LOCK_END"
+          fi
+          sha256sum verification/provider-sdk/Cargo.lock
+      - name: Run isolated local protocol fixtures
+        run: nix develop --command cargo test --manifest-path verification/provider-sdk/Cargo.toml --locked -- --nocapture
+      - name: Archive exact candidate lock
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: provider-sdk-lock-${{ github.event.pull_request.head.sha || github.sha }}
+          path: verification/provider-sdk/Cargo.lock
+          if-no-files-found: warn

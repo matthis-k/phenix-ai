@@ -75,7 +75,7 @@ Start with executable mocks. Exercise real contribution selection, nested extens
 
 Keep provider selection, credentials, and durable application state outside Graph.
 
-- Implement provider and protocol adapters using maintained upstream Rust clients and SDKs where practical. Keep dependencies in the adapter/application layer; do not create a competing implementation of a standard or expose one client's protocol types as the common agent contract.
+- Use maintained upstream Rust crates for standard protocol implementations and provider API clients wherever they satisfy the required contract. Keep dependencies in the adapter/application layer; Phenix owns authority, lifecycle, and translation into its native contracts. A handwritten standard protocol requires a documented gap in suitable crates. Verify explicit credentials and endpoints, bounded work, cancellation, error handling, and tool correlation before replacing an adapter. Remove superseded implementations; do not add compatibility fallbacks.
 - Discover provider/model capabilities through ordinary contributions and resolve explicit host selection without implicit provider priority. Publish provider-reported usage and independent quota/reset observations through common application types; missing values remain unknown. Accounting is not authorization or an automatic retry policy.
 
 ## Performance and progress requirements
