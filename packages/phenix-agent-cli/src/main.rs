@@ -99,7 +99,9 @@ impl LocalFiles {
                 .ok_or_else(|| io::Error::other("expected alias=/absolute/file"))?;
             if alias.is_empty()
                 || alias.len() > 64
-                || !alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || !alias
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 || !Path::new(path).is_absolute()
                 || files.contains_key(alias)
                 || files.len() >= 32
@@ -133,7 +135,9 @@ impl LocalFiles {
             ReadableFiles::new(opened, 128 * 1024),
         )])?;
         let names = self.files.keys().cloned().collect::<Vec<_>>().join(", ");
-        let tool = read_text().description(format!("Read UTF-8 text from a granted alias. Available aliases: {names}"));
+        let tool = read_text().description(format!(
+            "Read UTF-8 text from a granted alias. Available aliases: {names}"
+        ));
         Ok(Environment::new().with_plugin(
             "phenix-tools.env.local.files",
             tool,
@@ -303,7 +307,12 @@ fn run_acp_openai(
 }
 
 #[cfg(not(unix))]
-fn run_acp_openai(_: &Path, _: &str, _: &str, _: LocalFiles) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp_openai(
+    _: &Path,
+    _: &str,
+    _: &str,
+    _: LocalFiles,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
 
@@ -327,7 +336,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         && frontend == "acp-openai"
         && profile == "local"
     {
-        return run_acp_openai(Path::new(root), model, key_variable, LocalFiles::parse(grants)?);
+        return run_acp_openai(
+            Path::new(root),
+            model,
+            key_variable,
+            LocalFiles::parse(grants)?,
+        );
     }
     let (backend, profile, path) = match args {
         [backend, profile, path]
@@ -366,7 +380,13 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             composition,
         )?
     } else {
-        openai_host(&conversation, &args[3], &args[4], &LocalFiles::parse(&args[5..])?, composition)?
+        openai_host(
+            &conversation,
+            &args[3],
+            &args[4],
+            &LocalFiles::parse(&args[5..])?,
+            composition,
+        )?
     };
     let generation = host
         .active()
