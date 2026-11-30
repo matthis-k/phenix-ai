@@ -336,7 +336,14 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return run_acp_read_fixture(LocalFiles::parse(rest)?);
     }
-    if let [frontend, profile, root, model, credential_source, grants @ ..] = args
+    if let [
+        frontend,
+        profile,
+        root,
+        model,
+        credential_source,
+        grants @ ..,
+    ] = args
         && frontend == "acp-openai"
         && profile == "local"
     {

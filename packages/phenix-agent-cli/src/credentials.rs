@@ -67,7 +67,9 @@ pub fn manage(action: &str, spec: &str) -> Result<(), LaunchError> {
     match action {
         "save" => {
             if io::stdin().is_terminal() {
-                return Err(io::Error::other("pipe the exact key from a trusted secret prompt").into());
+                return Err(
+                    io::Error::other("pipe the exact key from a trusted secret prompt").into(),
+                );
             }
             let mut secret = Zeroizing::new(String::new());
             io::stdin()
@@ -111,11 +113,9 @@ mod tests {
     #[test]
     fn stored_source_observes_rotation_and_revocation() {
         use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("phenix-launcher-secret-{}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("phenix-launcher-secret-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let spec = format!("file:{}/key", dir.display());
         let slot = store(&spec).unwrap();
         let reader = source(&spec).unwrap();
