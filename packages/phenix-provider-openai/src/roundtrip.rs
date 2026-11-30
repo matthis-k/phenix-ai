@@ -206,3 +206,92 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         assert_eq!(events.last(), Some(&AgentEvent::Completed));
     }
 }
+
+#[test]
+fn cancelling_a_stalled_provider_retires_its_owned_stream() {
+    use phenix_agent::frontend::{Turn, TurnPoll, worker::JobWorker};
+    use std::{sync::mpsc::sync_channel, time::Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let (started, observed) = sync_channel(1);
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("fixture accept: {error}"),
+            }
+        };
+        read_request(&mut socket, "fixture-key");
+        started.send(()).unwrap();
+        // Do not send any HTTP response. A cancelled transfer must close
+        // its socket before the provider's ordinary deadline.
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut byte = [0_u8; 1];
+        assert_eq!(socket.read(&mut byte).unwrap(), 0);
+    });
+    let host = harness::compose(
+        move |context| {
+            let credentials = Arc::new(MemorySecret::new(Zeroizing::new("fixture-key".into())));
+            Model::new(
+                "openai-model",
+                ModelProfile::new("openai", "fixture"),
+                context.clone(),
+                move || Backend {
+                    endpoint: endpoint.clone(),
+                    credentials: credentials.clone(),
+                    limits: Limits {
+                        timeout: Duration::from_secs(30),
+                        ..Default::default()
+                    },
+                    codecs: Codecs::new(),
+                    turn: None,
+                },
+            )
+        },
+        Environment::new(),
+        BTreeMap::new(),
+        Composition::default(),
+    )
+    .unwrap();
+    let generation = host.active().unwrap();
+    let mut worker = JobWorker::new().unwrap();
+    let mut turn = Turn::begin(&generation, "stall".into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_request = false;
+    loop {
+        match turn.poll().unwrap() {
+            TurnPoll::Job(job) => {
+                let result = worker
+                    .execute(job, || {
+                        saw_request |= observed.try_recv().is_ok();
+                        saw_request || Instant::now() >= deadline
+                    })
+                    .unwrap();
+                match result {
+                    Some(completion) => turn.complete_job(completion).unwrap(),
+                    None => {
+                        turn.cancel().unwrap();
+                        break;
+                    }
+                }
+            }
+            TurnPoll::Events(_) => {}
+            _ => panic!("unexpected stalled-provider state"),
+        }
+        assert!(Instant::now() < deadline);
+    }
+    assert!(saw_request);
+    server.join().unwrap();
+}

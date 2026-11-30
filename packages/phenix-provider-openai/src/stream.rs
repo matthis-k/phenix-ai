@@ -8,15 +8,16 @@ use phenix_agent::model::{
     ModelOutput, ModelStream,
     status::{ProviderStatus, Usage},
 };
-use phenix_graph::Failure;
+use phenix_graph::{Failure, process::Cancellation};
 use serde_json::Value;
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -28,10 +29,12 @@ pub(crate) fn start(
     body: Vec<u8>,
     limits: Limits,
     exchange: Arc<Exchange>,
+    activation: Option<Cancellation>,
 ) -> Result<ModelStream, Failure> {
     let (sender, receiver) = sync_channel(8);
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
+    let worker_activation = activation.clone();
     let worker = thread::Builder::new()
         .name("openai-sse".into())
         .spawn(move || {
@@ -45,6 +48,7 @@ pub(crate) fn start(
                 limits,
                 sender.clone(),
                 worker_cancelled,
+                worker_activation,
             );
             match result {
                 Ok(completed) => {
@@ -68,6 +72,7 @@ pub(crate) fn start(
     Ok(Box::new(Stream {
         receiver: Some(receiver),
         cancelled,
+        activation,
         worker: Some(worker),
         terminal: false,
     }))
@@ -76,6 +81,7 @@ pub(crate) fn start(
 struct Stream {
     receiver: Option<Receiver<Item>>,
     cancelled: Arc<AtomicBool>,
+    activation: Option<Cancellation>,
     worker: Option<JoinHandle<()>>,
     terminal: bool,
 }
@@ -87,12 +93,28 @@ impl Iterator for Stream {
         if self.terminal {
             return None;
         }
-        let item = self
-            .receiver
-            .as_ref()
-            .expect("live receiver")
-            .recv()
-            .unwrap_or_else(|_| Err(fail("OpenAI stream worker ended without completion")));
+        let item = loop {
+            if self
+                .activation
+                .as_ref()
+                .is_some_and(Cancellation::is_cancelled)
+            {
+                self.cancelled.store(true, Ordering::Release);
+                break Err(fail("model activation cancelled"));
+            }
+            match self
+                .receiver
+                .as_ref()
+                .expect("live receiver")
+                .recv_timeout(Duration::from_millis(20))
+            {
+                Ok(item) => break item,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    break Err(fail("OpenAI stream worker ended without completion"));
+                }
+            }
+        };
         self.terminal = matches!(
             &item,
             Ok(ModelOutput::Complete | ModelOutput::Tool(_)) | Err(_)
@@ -290,9 +312,20 @@ struct Transfer {
     decoder: Decoder,
     sender: SyncSender<Item>,
     cancelled: Arc<AtomicBool>,
+    activation: Option<Cancellation>,
     failure: Option<Failure>,
     status: u32,
     sse: bool,
+}
+
+impl Transfer {
+    fn stopped(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || self
+                .activation
+                .as_ref()
+                .is_some_and(Cancellation::is_cancelled)
+    }
 }
 
 impl Handler for Transfer {
@@ -317,7 +350,7 @@ impl Handler for Transfer {
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<usize, WriteError> {
-        if self.cancelled.load(Ordering::Acquire) {
+        if self.stopped() {
             return Ok(0);
         }
         if !(200..300).contains(&self.status) {
@@ -342,7 +375,7 @@ impl Handler for Transfer {
     }
 
     fn progress(&mut self, _: f64, _: f64, _: f64, _: f64) -> bool {
-        !self.cancelled.load(Ordering::Acquire)
+        !self.stopped()
     }
 }
 
@@ -353,11 +386,13 @@ fn run(
     limits: Limits,
     sender: SyncSender<Item>,
     cancelled: Arc<AtomicBool>,
+    activation: Option<Cancellation>,
 ) -> Result<Completed, Failure> {
     let mut handle = Easy2::new(Transfer {
         decoder: Decoder::new(limits.response_bytes),
         sender,
         cancelled,
+        activation,
         failure: None,
         status: 0,
         sse: false,
@@ -494,6 +529,7 @@ mod tests {
                 ..Default::default()
             },
             Arc::new(Exchange::default()),
+            None,
         )
         .unwrap();
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));

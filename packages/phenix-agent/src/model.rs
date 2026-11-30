@@ -5,6 +5,7 @@ use crate::{AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, ModelInput, ToolCall, 
 use phenix_graph::{
     ComponentDef, Failure as GraphFailure, Process, ProcessContext, ProcessEmission, Step, Value,
 };
+use phenix_graph::process::Cancellation;
 use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{collections::BTreeSet, sync::Arc};
@@ -79,6 +80,7 @@ pub trait ModelBackend: Send + 'static {
         input: ModelInput,
         profile: &ModelProfile,
         context: &ModelContext,
+        cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, GraphFailure>;
 }
 
@@ -151,6 +153,9 @@ struct ModelProcess<B> {
 
 impl<B: ModelBackend> Process for ModelProcess<B> {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, GraphFailure> {
+        if context.is_cancelled() {
+            return Err(GraphFailure::application_message("model activation cancelled"));
+        }
         if matches!(self.state, State::Idle) {
             let Some(value) = context.take("input") else {
                 return Ok(if context.is_eos("input") {
@@ -169,7 +174,12 @@ impl<B: ModelBackend> Process for ModelProcess<B> {
             let snapshot = self.context.as_ref().ok_or_else(|| {
                 GraphFailure::application_message("tool feedback without model context")
             })?;
-            self.state = State::Streaming(self.backend.respond(input, &self.profile, snapshot)?);
+            self.state = State::Streaming(self.backend.respond(
+                input,
+                &self.profile,
+                snapshot,
+                context.cancellation(),
+            )?);
         }
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => unreachable!("initialized above"),

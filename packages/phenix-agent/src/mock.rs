@@ -60,6 +60,7 @@ impl ModelBackend for MockModel {
         input: ModelInput,
         _: &ModelProfile,
         _: &ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, GraphFailure> {
         let response = match input {
             ModelInput::Prompt(prompt) if prompt == "list-tools" => {

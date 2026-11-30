@@ -154,6 +154,7 @@ impl ModelBackend for Backend {
         input: ModelInput,
         profile: &ModelProfile,
         context: &ModelContext,
+        cancellation: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
@@ -181,6 +182,7 @@ impl ModelBackend for Backend {
             body,
             self.limits,
             turn.exchange.clone(),
+            cancellation,
         )
     }
 }
