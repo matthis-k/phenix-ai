@@ -27,7 +27,7 @@ type Peer = ConnectionTo<Client>;
 type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 
 enum Command {
-    Initialize(InitializeRequest, Responder<InitializeResponse>),
+    Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
     Prompt(
         PromptRequest,
@@ -136,7 +136,7 @@ pub fn serve(
         .name("phenix")
         .on_receive_request(
             async move |request: InitializeRequest, reply, _peer| {
-                submit(&initialize, Command::Initialize(request, reply))
+                submit(&initialize, Command::Initialize(Box::new(request), reply))
             },
             acp::on_receive_request!(),
         )
