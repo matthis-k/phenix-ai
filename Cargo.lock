@@ -1378,6 +1378,7 @@ dependencies = [
  "phenix-kernel",
  "phenix-plugin",
  "phenix-storage",
+ "rustix",
 ]
 
 [[package]]

@@ -8,3 +8,6 @@ phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
 phenix-plugin = { path = "../phenix-plugins" }
 phenix-storage = { path = "../phenix-storage" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }

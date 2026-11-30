@@ -65,3 +65,14 @@ are not supported by this adapter. Use a separate session root when switching
 provider configuration. Endpoint and request format reference:
 https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request
 Live provider calls have not been exercised in CI.
+
+### Workspace read access (Linux)
+
+Explicitly grant a trusted workspace directory using `workspace=/absolute/root`
+after the credential source. This selects a separate ordinary tool plugin:
+`workspace-list` enumerates directory names and `workspace-read` reads UTF-8
+files up to 128 KiB. The client cwd is not a grant. Kernel openat2 beneath-root
+resolution denies symlinks, absolute/parent paths and mount crossings; there
+is no fallback on unsupported kernels. The host must choose a root whose
+contents are appropriate to send to the selected model provider (including
+hidden files and hardlinks). No writes or command execution are granted.
