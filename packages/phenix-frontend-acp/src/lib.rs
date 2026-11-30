@@ -124,12 +124,17 @@ impl Session {
         session: &str,
         mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
     ) -> acp::Result<()> {
-        let records = self.history.load().map_err(|_| internal("history load failed"))?;
+        let records = self
+            .history
+            .load()
+            .map_err(|_| internal("history load failed"))?;
         for (index, record) in records.into_iter().enumerate() {
             let mut projection = Projection::new(session.to_owned(), index as u64 + 1);
-            notify(projection.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
-                ContentBlock::Text(TextContent::new(record.prompt)),
-            ))))?;
+            notify(
+                projection.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                    ContentBlock::Text(TextContent::new(record.prompt)),
+                ))),
+            )?;
             let mut cursor = 0;
             for exchange in record.tools {
                 let position = exchange.position as usize;
@@ -139,7 +144,9 @@ impl Session {
                         notify(update)?;
                     }
                 }
-                if let Some(update) = projection.event(AgentEvent::ToolRequested(exchange.call.clone()))? {
+                if let Some(update) =
+                    projection.event(AgentEvent::ToolRequested(exchange.call.clone()))?
+                {
                     notify(update)?;
                 }
                 notify(projection.finish_exchange(
@@ -150,7 +157,9 @@ impl Session {
                 cursor = position;
             }
             if cursor < record.assistant.len() {
-                if let Some(update) = projection.event(AgentEvent::Delta(record.assistant[cursor..].to_owned()))? {
+                if let Some(update) =
+                    projection.event(AgentEvent::Delta(record.assistant[cursor..].to_owned()))?
+                {
                     notify(update)?;
                 }
             }

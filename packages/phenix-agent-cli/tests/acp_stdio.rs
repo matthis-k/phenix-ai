@@ -115,7 +115,10 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
 fn persistent_session_load_replays_after_process_restart() {
     use std::os::unix::fs::DirBuilderExt;
     let root = std::env::temp_dir().join(format!("phenix-acp-replay-{}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
     let args = ["acp-fake", "local", root.to_str().unwrap()];
     let initialize = |client: &mut Client| {
         let (init, _) = client.request(
@@ -151,8 +154,16 @@ fn persistent_session_load_replays_after_process_restart() {
         .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
         .collect::<String>();
     assert_eq!(text, "fake: abab");
-    assert!(notices.iter().any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk"));
-    assert!(notices.iter().any(|notice| notice["update"]["sessionUpdate"] == "tool_call_update"));
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice["update"]["sessionUpdate"] == "tool_call_update")
+    );
     let (next, _) = second.request(
         3,
         "session/prompt",
