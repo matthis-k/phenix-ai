@@ -48,7 +48,9 @@ impl Commands {
                 || argv.is_empty()
                 || argv.len() > 64
                 || !Path::new(&argv[0]).is_absolute()
-                || argv.iter().any(|arg| arg.len() > 4096 || arg.contains('\0'))
+                || argv
+                    .iter()
+                    .any(|arg| arg.len() > 4096 || arg.contains('\0'))
             {
                 return Err("invalid command alias or argv".into());
             }
@@ -164,7 +166,11 @@ mod tests {
 
     #[test]
     fn command_grant_runs_only_approved_aliases_and_times_out() {
-        let exe = std::env::current_exe().unwrap().to_str().unwrap().to_owned();
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
         let root = File::open(std::env::current_dir().unwrap()).unwrap();
         let commands = Commands::new(
             root,

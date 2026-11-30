@@ -138,7 +138,9 @@ impl LocalFiles {
             files.insert(alias.to_owned(), PathBuf::from(path));
         }
         if !commands.is_empty() && workspace.is_none() {
-            return Err(io::Error::other("command grants require an explicit workspace"));
+            return Err(io::Error::other(
+                "command grants require an explicit workspace",
+            ));
         }
         Ok(Self {
             files,
