@@ -4,7 +4,7 @@
 
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall,
-    ToolOutcome, ToolResult, ToolValue, feedback_contract,
+    ToolOutcome, ToolResult, feedback_contract,
     frontend::{Turn, TurnPoll},
     harness::Extension,
     model::context::{ContextSource, ModelContext},
@@ -20,15 +20,14 @@ use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Codec, Error, Schema, Session};
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
-/// The failure is absent on success. No live invocation or provider handle
-/// escapes into durable history.
+/// The native outcome preserves success, failure and optional partial output.
+/// No live invocation or provider handle escapes into durable history.
 #[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
 #[contract(schema = "agent.conversation.tool-exchange")]
 pub struct ToolExchange {
     pub position: u64,
     pub call: ToolCall,
-    pub output: ToolValue,
-    pub failure: Option<String>,
+    pub outcome: ToolOutcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
@@ -252,6 +251,7 @@ impl Conversation {
         budget: usize,
         mut emit: impl FnMut(&AgentEvent),
     ) -> Result<(), CallbackError> {
+        let mut wake = generation.with_session(|session| session.wake_listener())?;
         let mut turn = self.begin(generation, prompt)?;
         let result = (|| -> Result<(), CallbackError> {
             let mut remaining = budget;
@@ -270,10 +270,7 @@ impl Conversation {
                         turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                     }
                     ConversationPoll::Waiting => {
-                        return Err(std::io::Error::other(
-                            "turn requires an external wake or worker",
-                        )
-                        .into());
+                        wake.wait_timeout(std::time::Duration::from_millis(10));
                     }
                     ConversationPoll::Complete => return Ok(()),
                     ConversationPoll::ToolFinished(_) => {}
@@ -306,7 +303,7 @@ pub struct ConversationTurn<'a> {
     bytes: usize,
     record: Option<TurnRecord>,
     requested: Vec<(u64, ToolCall)>,
-    completed: Vec<(ToolCall, ToolValue, Option<String>)>,
+    completed: Vec<(ToolCall, ToolOutcome)>,
 }
 
 impl ConversationTurn<'_> {
@@ -375,21 +372,9 @@ impl ConversationTurn<'_> {
                 else {
                     return Err(std::io::Error::other("expected correlated tool result").into());
                 };
-                let (output, failure) = match result.outcome() {
-                    ToolOutcome::Succeeded { output } => (output, None),
-                    ToolOutcome::Failed { output, reason } => (output, Some(reason)),
-                };
-                self.account(
-                    output
-                        .encode()
-                        .len()
-                        .saturating_add(failure.map_or(0, String::len)),
-                )?;
-                self.completed.push((
-                    result.invocation().call().clone(),
-                    output.clone(),
-                    failure.cloned(),
-                ));
+                self.account(result.outcome().encode().len())?;
+                self.completed
+                    .push((result.invocation().call().clone(), result.outcome().clone()));
                 Ok(ConversationPoll::ToolFinished(result.clone()))
             }
             TurnPoll::Observation { index, packet } => Ok(ConversationPoll::Observation {
@@ -401,7 +386,7 @@ impl ConversationTurn<'_> {
                 if self.requested.len() != self.completed.len() {
                     return Err(std::io::Error::other("incomplete conversation turn").into());
                 }
-                for ((position, call), (actual, output, failure)) in
+                for ((position, call), (actual, outcome)) in
                     self.requested.drain(..).zip(self.completed.drain(..))
                 {
                     if call != actual {
@@ -412,8 +397,7 @@ impl ConversationTurn<'_> {
                     record.tools.push(ToolExchange {
                         position,
                         call,
-                        output,
-                        failure,
+                        outcome,
                     });
                 }
                 self.conversation.append(self.index, &record)?;

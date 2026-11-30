@@ -1,7 +1,6 @@
 //! Ordinary ACP frontend contribution and official SDK transport.
 use phenix_agent::{
     AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
-    ToolValue,
     conversation::{Conversation, ConversationPoll},
     frontend::worker::JobWorker,
     harness::Extension,
@@ -22,6 +21,8 @@ use acp::schema::v1::{
 };
 use agent_client_protocol as acp;
 
+#[cfg(test)]
+mod tests;
 mod transport;
 pub use transport::{SessionAction, serve};
 
@@ -150,11 +151,7 @@ impl Session {
                 {
                     notify(update)?;
                 }
-                notify(projection.finish_exchange(
-                    &exchange.call,
-                    &exchange.output,
-                    exchange.failure.as_deref(),
-                )?)?;
+                notify(projection.finish_exchange(&exchange.call, &exchange.outcome)?)?;
                 cursor = position;
             }
             if cursor < record.assistant.len()
@@ -193,6 +190,11 @@ impl Session {
             .bind_ingress(INPUT, InputKey::<PromptText>::new(INPUT))
             .map_err(|_| internal("ACP contribution unavailable"))?;
         let text = input.0.clone();
+        // Register before admission/polling; Graph latches wakes that race
+        // with Waiting. The frontend owns only waiting and cancellation.
+        let mut wake = generation
+            .with_session(|session| session.wake_listener())
+            .map_err(|_| internal("could not subscribe to agent progress"))?;
         let mut turn = self
             .history
             .begin_with(&generation, &ingress, input, text)
@@ -233,7 +235,9 @@ impl Session {
                     }
                     return Ok(PromptResponse::new(StopReason::EndTurn));
                 }
-                ConversationPoll::Waiting => return Err(internal("external worker required")),
+                ConversationPoll::Waiting => {
+                    wake.wait_timeout(std::time::Duration::from_millis(10));
+                }
                 ConversationPoll::Observation { .. } => {
                     return Err(internal("unexpected frontend capture"));
                 }
@@ -296,18 +300,13 @@ impl Projection {
     }
 
     fn finished(&mut self, result: ToolResult) -> acp::Result<SessionNotification> {
-        let (output, failure) = match result.outcome() {
-            ToolOutcome::Succeeded { output } => (output, None),
-            ToolOutcome::Failed { output, reason } => (output, Some(reason.as_str())),
-        };
-        self.finish_exchange(result.invocation().call(), output, failure)
+        self.finish_exchange(result.invocation().call(), result.outcome())
     }
 
     fn finish_exchange(
         &mut self,
         actual: &ToolCall,
-        output: &ToolValue,
-        failure: Option<&str>,
+        outcome: &ToolOutcome,
     ) -> acp::Result<SessionNotification> {
         let (id, call) = self
             .pending
@@ -316,9 +315,9 @@ impl Projection {
         if &call != actual {
             return Err(internal("mismatched tool result"));
         }
-        let (status, text) = match failure {
-            Some(reason) => (ToolCallStatus::Failed, reason.to_owned()),
-            None => (
+        let (status, text) = match outcome {
+            ToolOutcome::Failed { reason, .. } => (ToolCallStatus::Failed, reason.to_owned()),
+            ToolOutcome::Succeeded { output } => (
                 ToolCallStatus::Completed,
                 output
                     .as_text()

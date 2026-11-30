@@ -1,10 +1,13 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
-use phenix_agent::{ToolCall, ToolOutcome, ToolResult, ToolValue, model::context::ModelContext};
+use phenix_agent::{ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Binding, Codecs};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Default)]
 pub(crate) struct WireCall {
@@ -112,6 +115,7 @@ impl Turn {
             ..Default::default()
         });
         let mut messages = Vec::new();
+        let mut historical_names = BTreeMap::new();
         for skill in context.skills.values() {
             messages.push(json!({"role": "system", "content": skill.instructions}));
         }
@@ -125,29 +129,31 @@ impl Turn {
                     .assistant
                     .get(position..next)
                     .ok_or_else(|| fail("invalid historical tool text boundary"))?;
-                let (binding_index, binding) = exchange
-                    .bindings
-                    .iter()
-                    .enumerate()
-                    .find(|(_, binding)| {
-                        binding.environment() == tool.call.environment
-                            && binding.descriptor().name == tool.call.name
-                    })
-                    .ok_or_else(|| fail("historical tool no longer selected"))?;
-                let arguments = binding.arguments().encode(&tool.call.arguments)?;
+                // History is data, not a request to restore execution authority.
+                // Native schemas select codecs independently of today's grants.
+                let selected = exchange.bindings.iter().position(|binding| {
+                    binding.environment() == tool.call.environment
+                        && binding.descriptor().name == tool.call.name
+                });
+                let name = if let Some(index) = selected {
+                    name(index)
+                } else {
+                    let next = historical_names.len();
+                    historical_names
+                        .entry((tool.call.environment.clone(), tool.call.name.clone()))
+                        .or_insert_with(|| format!("history_tool_{next}"))
+                        .clone()
+                };
+                let arguments = codecs
+                    .get(tool.call.arguments.schema())
+                    .ok_or_else(|| fail("missing JSON codec for historical tool arguments"))?
+                    .encode(&tool.call.arguments)?;
                 let wire = WireCall {
                     id: format!("history_{turn_index}_{index}"),
-                    name: name(binding_index),
+                    name,
                     arguments: json!({"value": arguments}).to_string(),
                 };
-                append_exchange(
-                    &mut messages,
-                    &wire,
-                    text,
-                    &tool.output,
-                    tool.failure.as_deref(),
-                    codecs,
-                )?;
+                append_exchange(&mut messages, &wire, text, &tool.outcome, codecs)?;
                 position = next;
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
@@ -167,16 +173,11 @@ impl Turn {
         if result.invocation().call() != &pending.call {
             return Err(fail("OpenAI tool feedback mismatch"));
         }
-        let (output, failure) = match result.outcome() {
-            ToolOutcome::Succeeded { output } => (output, None),
-            ToolOutcome::Failed { output, reason } => (output, Some(reason.as_str())),
-        };
         append_exchange(
             &mut self.messages,
             &pending.wire,
             &pending.text,
-            output,
-            failure,
+            result.outcome(),
             codecs,
         )
     }
@@ -186,14 +187,18 @@ fn append_exchange(
     messages: &mut Vec<Value>,
     wire: &WireCall,
     text: &str,
-    output: &ToolValue,
-    failure: Option<&str>,
+    outcome: &ToolOutcome,
     codecs: &Codecs,
 ) -> Result<(), Failure> {
-    let output = codecs
-        .get(output.schema())
-        .ok_or_else(|| fail("missing JSON codec for tool feedback"))?
-        .encode(output)?;
+    let output = outcome
+        .output()
+        .map(|output| {
+            codecs
+                .get(output.schema())
+                .ok_or_else(|| fail("missing JSON codec for tool feedback"))?
+                .encode(output)
+        })
+        .transpose()?;
     messages.push(json!({
         "role": "assistant",
         "content": text,
@@ -206,7 +211,7 @@ fn append_exchange(
     messages.push(json!({
         "role": "tool",
         "tool_call_id": wire.id,
-        "content": json!({"output": output, "failure": failure}).to_string()
+        "content": json!({"output": output, "failure": outcome.failure()}).to_string()
     }));
     Ok(())
 }
@@ -215,7 +220,7 @@ fn append_exchange(
 mod tests {
     use super::*;
     use phenix_agent::{
-        ToolInvocation,
+        ToolInvocation, ToolValue,
         conversation::{ToolExchange, TurnRecord},
         tools::ToolDescriptor,
     };
@@ -319,8 +324,9 @@ mod tests {
                     environment: "local".into(),
                     arguments: "query".into(),
                 },
-                output: ToolValue::new(&42_i64),
-                failure: None,
+                outcome: ToolOutcome::Succeeded {
+                    output: ToolValue::new(&42_i64),
+                },
             }],
         });
         let turn = Turn::new("next", &context, &codecs).unwrap();
@@ -331,5 +337,88 @@ mod tests {
         assert_eq!(turn.messages[4]["content"], "next");
         context.history[0].tools[0].position = 2;
         assert!(Turn::new("next", &context, &codecs).is_err());
+    }
+
+    #[test]
+    fn failed_integer_tool_needs_no_unrelated_text_codec() {
+        let mut codecs = Codecs::new();
+        codecs
+            .register(Codec::serde::<i64>(json!({"type": "integer"})))
+            .unwrap();
+        let context = ModelContext {
+            tools: BTreeMap::from([(
+                "local".into(),
+                BTreeMap::from([(
+                    "increment".into(),
+                    ToolDescriptor {
+                        name: "increment".into(),
+                        description: String::new(),
+                        arguments: i64::schema(),
+                        result: i64::schema(),
+                    },
+                )]),
+            )]),
+            ..Default::default()
+        };
+        let mut turn = Turn::new("next", &context, &codecs).unwrap();
+        let call = turn
+            .exchange
+            .accept(
+                WireCall {
+                    id: "call_integer".into(),
+                    name: "tool_0".into(),
+                    arguments: r#"{"value":1}"#.into(),
+                },
+                String::new(),
+            )
+            .unwrap();
+        let result = ToolInvocation::new(call).complete(ToolOutcome::Failed {
+            output: None,
+            reason: "denied".into(),
+        });
+        turn.feedback(&result, &codecs).unwrap();
+        let content: Value =
+            serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["failure"], "denied");
+        assert!(content["output"].is_null());
+    }
+
+    #[test]
+    fn history_replays_without_restoring_removed_tool_authority() {
+        let (codecs, mut context) = fixture();
+        context.history.push(TurnRecord {
+            prompt: "first".into(),
+            assistant: "answer".into(),
+            tools: vec![ToolExchange {
+                position: 0,
+                call: ToolCall {
+                    name: "lookup".into(),
+                    environment: "local".into(),
+                    arguments: "query".into(),
+                },
+                outcome: ToolOutcome::Succeeded {
+                    output: ToolValue::new(&42_i64),
+                },
+            }],
+        });
+        context.tools.clear();
+        let turn = Turn::new("next", &context, &codecs).unwrap();
+        assert!(turn.exchange.declarations().is_empty());
+        assert_eq!(turn.messages[2]["tool_call_id"], "history_0_0");
+        let historical_name = turn.messages[1]["tool_calls"][0]["function"]["name"]
+            .as_str()
+            .unwrap();
+        assert!(
+            turn.exchange
+                .accept(
+                    WireCall {
+                        id: "new_call".into(),
+                        name: historical_name.into(),
+                        arguments: r#"{"value":"query"}"#.into(),
+                    },
+                    String::new()
+                )
+                .is_err()
+        );
     }
 }

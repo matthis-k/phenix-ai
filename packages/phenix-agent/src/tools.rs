@@ -140,6 +140,7 @@ pub struct ToolDescriptor {
     pub name: String,
     pub description: String,
     pub arguments: Schema,
+    /// Successful output's native schema. Failure may have no output.
     pub result: Schema,
 }
 
@@ -249,7 +250,7 @@ impl Tool {
                         output: ToolValue::new(&output),
                     },
                     Err(reason) => ToolOutcome::Failed {
-                        output: String::new().into(),
+                        output: None,
                         reason,
                     },
                 };
@@ -453,7 +454,7 @@ pub(crate) fn named_router(
         tool_port,
         |invocation| {
             invocation.complete(ToolOutcome::Failed {
-                output: String::new().into(),
+                output: None,
                 reason: "tool unavailable".into(),
             })
         },

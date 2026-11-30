@@ -130,6 +130,63 @@ fn read_only_grant_does_not_allow_appending_history() {
 }
 
 #[test]
+fn typed_tool_failure_without_output_persists_in_both_compositions() {
+    use phenix_agent::{ToolOutcome, ToolValue, mock::MockModel, tools::Tool};
+    for environment in ["local", "reference"] {
+        let registry = Registry::new();
+        registry.mount_memory("conversation").unwrap();
+        let address = Address::parse("store://conversation/turns").unwrap();
+        registry.register(&address, TurnCodec.schema()).unwrap();
+        let history = Conversation::new(
+            registry.session([Grant::new(
+                Scope::Dataset(address.clone()),
+                [Operation::Read, Operation::Write],
+            )]),
+            address,
+            8,
+            128 * 1024,
+        );
+        let tools = || {
+            Environment::new().with_tool(Tool::new("number", |_: i64| {
+                Err::<i64, String>("denied".into())
+            }))
+        };
+        let additional = if environment == "reference" {
+            BTreeMap::from([("reference".into(), tools())])
+        } else {
+            BTreeMap::new()
+        };
+        let host = harness::compose(
+            |_| MockModel {
+                environment: environment.into(),
+                tool_by_prompt: [("fail".into(), "number".into())].into(),
+                arguments_by_prompt: [("fail".into(), ToolValue::new(&1_i64))].into(),
+                ..Default::default()
+            },
+            tools(),
+            additional,
+            Composition {
+                extensions: vec![conversation::extension()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        history
+            .run_turn(&host.active().unwrap(), "fail".into(), 256, |_| {})
+            .unwrap();
+        let records = history.load().unwrap();
+        assert_eq!(
+            records[0].tools[0].outcome,
+            ToolOutcome::Failed {
+                output: None,
+                reason: "denied".into()
+            }
+        );
+        assert_eq!(records[0].assistant, "mock: tool failed: denied: ");
+    }
+}
+
+#[test]
 fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
     use phenix_agent::{
         model::fake::{FakeArguments, tool_roundtrip},
@@ -182,8 +239,16 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
         let args = exchange.call.arguments.decode::<FakeArguments>().unwrap();
         assert_eq!(args.text, "ab");
         assert_eq!(args.count, 2);
-        assert_eq!(exchange.output.decode::<String>().unwrap(), "abab");
-        assert_eq!(exchange.failure, None);
+        assert_eq!(
+            exchange
+                .outcome
+                .output()
+                .unwrap()
+                .decode::<String>()
+                .unwrap(),
+            "abab"
+        );
+        assert_eq!(exchange.outcome.failure(), None);
     }
 }
 
@@ -305,6 +370,14 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
         let record = records.last().unwrap();
         assert_eq!(record.assistant, "fake: abab");
         assert_eq!(record.tools[0].call.environment, environment);
-        assert_eq!(record.tools[0].output.decode::<String>().unwrap(), "abab");
+        assert_eq!(
+            record.tools[0]
+                .outcome
+                .output()
+                .unwrap()
+                .decode::<String>()
+                .unwrap(),
+            "abab"
+        );
     }
 }

@@ -132,7 +132,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
             name: "repeat".into(),
             environment: environment.into(),
             succeeded: true,
-            result_schema: String::schema().name,
+            result_schema: Some(String::schema().name),
         }));
         for report in reports {
             assert!(trace.contains(&TraceRecord::ProviderStatus(report.clone())));

@@ -11,3 +11,6 @@ phenix-agent = { path = "../phenix-agent" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
 phenix-plugin = { path = "../phenix-plugins" }
+
+[dev-dependencies]
+phenix-storage = { path = "../phenix-storage" }

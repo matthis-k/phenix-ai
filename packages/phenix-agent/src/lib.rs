@@ -39,11 +39,73 @@ pub enum ModelInput {
 }
 
 /// A tool's domain outcome is data for the model, not a scheduler failure.
-/// Failed executions may still carry output; a reason is mandatory.
+/// Failed executions may carry partial output; a reason is mandatory. Absence
+/// of output does not invent a value or require an unrelated result codec.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolOutcome {
-    Succeeded { output: ToolValue },
-    Failed { output: ToolValue, reason: String },
+    Succeeded {
+        output: ToolValue,
+    },
+    Failed {
+        output: Option<ToolValue>,
+        reason: String,
+    },
+}
+
+#[derive(ContractValue)]
+#[contract(schema = "agent.tool-outcome")]
+struct StoredToolOutcome {
+    output: Option<ToolValue>,
+    failure: Option<String>,
+}
+
+impl ContractValue for ToolOutcome {
+    fn schema() -> phenix_graph::Schema {
+        StoredToolOutcome::schema()
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        StoredToolOutcome {
+            output: self.output().cloned(),
+            failure: self.failure().map(str::to_owned),
+        }
+        .encode()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, GraphFailure> {
+        match StoredToolOutcome::decode(bytes)? {
+            StoredToolOutcome {
+                output,
+                failure: Some(reason),
+            } => Ok(Self::Failed { output, reason }),
+            StoredToolOutcome {
+                output: Some(output),
+                failure: None,
+            } => Ok(Self::Succeeded { output }),
+            StoredToolOutcome {
+                output: None,
+                failure: None,
+            } => Err(GraphFailure::application_message(
+                "successful tool outcome requires output",
+            )),
+        }
+    }
+}
+
+impl ToolOutcome {
+    pub fn output(&self) -> Option<&ToolValue> {
+        match self {
+            Self::Succeeded { output } => Some(output),
+            Self::Failed { output, .. } => output.as_ref(),
+        }
+    }
+
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Succeeded { .. } => None,
+            Self::Failed { reason, .. } => Some(reason),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
@@ -394,7 +456,7 @@ impl PluginInstance for AgentLoop {
             let events = model.output::<AgentEvent>("events")?;
             let router = tool_router(["local".into()].into(), |invocation| {
                 invocation.complete(ToolOutcome::Failed {
-                    output: String::new().into(),
+                    output: None,
                     reason: "environment unavailable".into(),
                 })
             })?;
@@ -527,4 +589,38 @@ pub fn claimed(
     contract: &Contract,
 ) -> Result<Arc<ComponentDef>, NetworkError> {
     Ok(Arc::new(definition.claim(contract)?))
+}
+
+#[cfg(test)]
+mod tool_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn durable_outcomes_preserve_absent_and_typed_partial_results() {
+        for outcome in [
+            ToolOutcome::Succeeded {
+                output: ToolValue::new(&42_i64),
+            },
+            ToolOutcome::Failed {
+                output: None,
+                reason: "denied".into(),
+            },
+            ToolOutcome::Failed {
+                output: Some(ToolValue::new(&7_i64)),
+                reason: "partial".into(),
+            },
+        ] {
+            assert_eq!(ToolOutcome::decode(&outcome.encode()).unwrap(), outcome);
+        }
+        assert!(
+            ToolOutcome::decode(
+                &StoredToolOutcome {
+                    output: None,
+                    failure: None
+                }
+                .encode()
+            )
+            .is_err()
+        );
+    }
 }

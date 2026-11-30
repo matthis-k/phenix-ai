@@ -250,8 +250,9 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// Synchronous convenience for immediate workloads. Uses the same owned
-/// handoff as an external worker or reactor, never a second execution path.
+/// Synchronous convenience that waits for external wakes between jobs. Uses
+/// the same owned handoff as an external worker or reactor. Interactive hosts
+/// drive Turn directly to service cancellation while waiting or executing.
 pub fn run_turn(
     generation: &Generation,
     prompt: String,
@@ -271,6 +272,7 @@ pub fn run_turn_observed(
     mut emit: impl FnMut(&AgentEvent),
     mut observe: impl FnMut(usize, Packet) -> Result<(), CallbackError>,
 ) -> Result<(), CallbackError> {
+    let mut wake = generation.with_session(|session| session.wake_listener())?;
     let mut turn = Turn::begin(generation, prompt)?;
     for capture in observations {
         turn.observe(capture);
@@ -293,9 +295,9 @@ pub fn run_turn_observed(
                     turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                 }
                 TurnPoll::Waiting => {
-                    return Err(
-                        std::io::Error::other("turn requires an external wake or worker").into(),
-                    );
+                    // Subscribe before polling so a wake racing with Waiting
+                    // remains visible. Timeouts let Graph supervise deadlines.
+                    wake.wait_timeout(std::time::Duration::from_millis(10));
                 }
                 TurnPoll::Complete => return Ok(()),
             }

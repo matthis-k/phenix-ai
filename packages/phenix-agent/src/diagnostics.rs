@@ -5,7 +5,7 @@
 
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, MODEL_CONTRACT, ModelInput,
-    PROMPT_CONTRACT, ToolCall, ToolOutcome, capacity, model::ModelProfile,
+    PROMPT_CONTRACT, ToolCall, capacity, model::ModelProfile,
 };
 use phenix_graph::{
     ComponentDef,
@@ -41,7 +41,7 @@ pub enum TraceRecord {
         name: String,
         environment: String,
         succeeded: bool,
-        result_schema: String,
+        result_schema: Option<String>,
     },
     Delta {
         bytes: usize,
@@ -119,15 +119,14 @@ impl Diagnostics {
                 ComponentDef::sink(move |input: &ModelInput| {
                     if let ModelInput::ToolResult(result) = input {
                         let call = result.invocation().call();
-                        let (succeeded, output) = match result.outcome() {
-                            ToolOutcome::Succeeded { output } => (true, output),
-                            ToolOutcome::Failed { output, .. } => (false, output),
-                        };
                         record(TraceRecord::Feedback {
                             name: call.name.clone(),
                             environment: call.environment.clone(),
-                            succeeded,
-                            result_schema: output.schema().name.clone(),
+                            succeeded: result.outcome().failure().is_none(),
+                            result_schema: result
+                                .outcome()
+                                .output()
+                                .map(|output| output.schema().name.clone()),
                         });
                     }
                 }),

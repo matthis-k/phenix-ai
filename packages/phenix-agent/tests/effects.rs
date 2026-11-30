@@ -63,7 +63,7 @@ impl Process for EffectProcess {
             match prompt {
                 "suspend" => return Ok(Step::WaitWake),
                 "fail" => ToolOutcome::Failed {
-                    output: "write committed".into(),
+                    output: Some("write committed".into()),
                     reason: "later failure".into(),
                 },
                 _ => ToolOutcome::Succeeded {
@@ -72,7 +72,7 @@ impl Process for EffectProcess {
             }
         } else {
             ToolOutcome::Failed {
-                output: String::new().into(),
+                output: None,
                 reason: "effect not granted".into(),
             }
         };
