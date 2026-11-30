@@ -371,8 +371,7 @@ impl ConversationTurn<'_> {
                 Ok(ConversationPoll::Events(events))
             }
             TurnPoll::Observation { index: 0, packet } => {
-                let Some(ModelInput::ToolResult(result)) =
-                    packet.value().borrow::<ModelInput>()
+                let Some(ModelInput::ToolResult(result)) = packet.value().borrow::<ModelInput>()
                 else {
                     return Err(std::io::Error::other("expected correlated tool result").into());
                 };
@@ -393,12 +392,10 @@ impl ConversationTurn<'_> {
                 ));
                 Ok(ConversationPoll::ToolFinished(result.clone()))
             }
-            TurnPoll::Observation { index, packet } => {
-                Ok(ConversationPoll::Observation {
-                    index: index - 1,
-                    packet,
-                })
-            }
+            TurnPoll::Observation { index, packet } => Ok(ConversationPoll::Observation {
+                index: index - 1,
+                packet,
+            }),
             TurnPoll::Complete => {
                 let mut record = self.record.take().expect("active conversation turn");
                 if self.requested.len() != self.completed.len() {
@@ -408,10 +405,9 @@ impl ConversationTurn<'_> {
                     self.requested.drain(..).zip(self.completed.drain(..))
                 {
                     if call != actual {
-                        return Err(std::io::Error::other(
-                            "conversation tool feedback mismatch",
-                        )
-                        .into());
+                        return Err(
+                            std::io::Error::other("conversation tool feedback mismatch").into()
+                        );
                     }
                     record.tools.push(ToolExchange {
                         position,

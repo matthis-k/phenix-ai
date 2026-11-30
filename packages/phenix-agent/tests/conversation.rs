@@ -191,9 +191,12 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
 fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_turn() {
     use phenix_agent::{
         conversation::ConversationPoll,
+        mock::acp,
         model::fake::{FakeArguments, tool_roundtrip},
         tools::Tool,
     };
+
+    use phenix_graph::{InputKey, OutputKey};
 
     let registry = Registry::new();
     registry.mount_memory("conversation").unwrap();
@@ -221,7 +224,7 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
             tools(),
             additional,
             Composition {
-                extensions: vec![conversation::extension()],
+                extensions: vec![conversation::extension(), acp::extension()],
                 ..Default::default()
             },
         )
@@ -237,7 +240,24 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
         assert_eq!(history.load().unwrap(), before);
         drop(cancelled);
 
-        let mut turn = history.begin(&generation, "ab".into()).unwrap();
+        let ingress = generation
+            .compiled()
+            .bind_ingress(acp::INPUT, InputKey::<acp::PromptRequest>::new(acp::INPUT))
+            .unwrap();
+        let capture = generation
+            .compiled()
+            .bind_capture(acp::OUTPUT, OutputKey::<acp::Message>::new(acp::OUTPUT))
+            .unwrap();
+        let mut turn = history
+            .begin_with(
+                &generation,
+                &ingress,
+                acp::PromptRequest { text: "ab".into() },
+                "ab".into(),
+            )
+            .unwrap();
+        turn.observe(capture);
+        let mut messages = Vec::new();
         let mut settled = false;
         let mut finished = 0;
         for _ in 0..256 {
@@ -254,6 +274,11 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
                     assert_eq!(history.load().unwrap(), before);
                     finished += 1;
                 }
+                ConversationPoll::Observation { index, packet } => {
+                    assert_eq!(index, 0);
+                    messages.push(packet.value().borrow::<acp::Message>().unwrap().clone());
+                    assert_eq!(history.load().unwrap(), before);
+                }
                 ConversationPoll::Complete => {
                     settled = true;
                     break;
@@ -263,6 +288,18 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
         }
         assert!(settled);
         assert_eq!(finished, 1);
+        assert_eq!(
+            messages,
+            [
+                acp::Message::AgentMessageChunk("fake: ".into()),
+                acp::Message::ToolCall {
+                    title: "repeat".into(),
+                    environment: environment.into(),
+                },
+                acp::Message::AgentMessageChunk("abab".into()),
+                acp::Message::EndTurn,
+            ]
+        );
         let records = history.load().unwrap();
         assert_eq!(records.len(), before.len() + 1);
         let record = records.last().unwrap();

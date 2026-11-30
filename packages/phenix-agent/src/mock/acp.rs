@@ -6,12 +6,13 @@
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, PROMPT_CONTRACT, capacity, model_contract,
     prompt_contract,
+    harness::Extension,
 };
 use phenix_graph::{
     ComponentDef, InputKey, NetworkError, OutputKey,
     compose::{Footprint, NetworkPatch, PatchBuilder, PatchComponent},
 };
-use phenix_kernel::{Contribution, ImportSpec};
+use phenix_kernel::{Contribution, ImportSpec, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 
 pub const PLUGIN: &str = "mock-acp";
@@ -86,4 +87,28 @@ pub fn grants(prompt: &str, model: &str) -> Vec<Footprint> {
         .footprints()
         .into_iter()
         .collect()
+}
+
+/// Trusted host selection for the mock frontend, using the same exact grants
+/// as the low-level composition test.
+pub fn extension() -> Extension {
+    Extension::new(PLUGIN, MockAcp, |options, model| {
+        for (name, offer) in [
+            ("prompt", Key::new(crate::LOOP_PLUGIN, "prompt")),
+            ("model", model.offer.clone()),
+        ] {
+            let import = Key::new(PLUGIN, name);
+            if let Some(allow) = &mut options.imports.allow {
+                allow.insert((import.clone(), offer.clone()));
+            }
+            options.imports.selections.insert(import, offer);
+        }
+        options
+            .composition
+            .entry(Key::new(PLUGIN, "main"))
+            .or_default()
+            .grants
+            .extend(grants(crate::PROMPT_ADAPTER, &model.path));
+        Ok(())
+    })
 }
