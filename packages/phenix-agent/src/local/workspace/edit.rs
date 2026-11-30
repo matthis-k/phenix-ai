@@ -75,9 +75,11 @@ impl EditableWorkspace {
 }
 
 pub fn edit_tool() -> Tool {
-    Tool::with_resource(EDIT, WRITABLE, |workspace: &EditableWorkspace, args: Edit| {
-        workspace.edit(args)
-    })
+    Tool::with_resource(
+        EDIT,
+        WRITABLE,
+        |workspace: &EditableWorkspace, args: Edit| workspace.edit(args),
+    )
     .description("Replace one unique exact text match in an existing granted workspace file")
 }
 
@@ -88,8 +90,7 @@ mod tests {
 
     #[test]
     fn edit_requires_exact_unique_text_and_preserves_other_bytes() {
-        let parent =
-            std::env::temp_dir().join(format!("phenix-edit-test-{}", std::process::id()));
+        let parent = std::env::temp_dir().join(format!("phenix-edit-test-{}", std::process::id()));
         fs::create_dir(&parent).unwrap();
         let file = parent.join("source");
         fs::write(&file, "hello α\nworld\n").unwrap();

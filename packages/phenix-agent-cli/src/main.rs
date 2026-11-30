@@ -97,9 +97,9 @@ impl LocalFiles {
         let mut workspace = None;
         let mut writable = false;
         for spec in specs {
-            let (alias, path) = spec.split_once('=').ok_or_else(|| {
-                io::Error::other("expected file alias or workspace grant")
-            })?;
+            let (alias, path) = spec
+                .split_once('=')
+                .ok_or_else(|| io::Error::other("expected file alias or workspace grant"))?;
             if matches!(alias, "workspace" | "workspace-write") {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
