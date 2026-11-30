@@ -46,7 +46,10 @@ impl EditableWorkspace {
             || args.path.is_empty()
             || args.path.len() > 4096
             || args.path.chars().any(char::is_control)
-            || args.path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || args
+                .path
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
         {
             return Err("invalid new file path or size".into());
         }
@@ -73,14 +76,8 @@ impl EditableWorkspace {
             file.write_all(args.text.as_bytes())
                 .and_then(|()| file.sync_all())
                 .map_err(|error| error.to_string())?;
-            fs::renameat_with(
-                &dir,
-                temporary.as_str(),
-                &dir,
-                name,
-                RenameFlags::NOREPLACE,
-            )
-            .map_err(|error| error.to_string())?;
+            fs::renameat_with(&dir, temporary.as_str(), &dir, name, RenameFlags::NOREPLACE)
+                .map_err(|error| error.to_string())?;
             dir.sync_all()
                 .map_err(|error| format!("file published; durability uncertain: {error}"))
         })();
@@ -160,8 +157,7 @@ mod tests {
 
     #[test]
     fn create_publishes_complete_files_and_never_replaces_entries() {
-        let root =
-            std::env::temp_dir().join(format!("phenix-create-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("phenix-create-test-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("nested")).unwrap();
         let workspace = EditableWorkspace::new(File::open(&root).unwrap()).unwrap();
