@@ -87,7 +87,7 @@ fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Sen
 /// read-only capability; neither the model nor ACP may open a path.
 struct LocalFiles {
     files: BTreeMap<String, PathBuf>,
-    workspace: Option<PathBuf>,
+    workspace: Option<File>,
     writable: bool,
 }
 
@@ -104,7 +104,14 @@ impl LocalFiles {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
                 }
-                workspace = Some(PathBuf::from(path));
+                if !std::fs::symlink_metadata(path)?.is_dir() {
+                    return Err(io::Error::other("workspace root must be a real directory"));
+                }
+                let root = File::open(path)?;
+                if !root.metadata()?.is_dir() {
+                    return Err(io::Error::other("workspace root changed type"));
+                }
+                workspace = Some(root);
                 writable = alias == "workspace-write";
                 continue;
             }
@@ -180,14 +187,11 @@ impl LocalFiles {
 #[cfg(target_os = "linux")]
 fn workspace_environment(
     environment: Environment,
-    root: &Path,
+    root: &File,
     writable: bool,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
-    if !std::fs::symlink_metadata(root)?.is_dir() {
-        return Err(io::Error::other("workspace root must be a real directory").into());
-    }
-    let workspace = Workspace::new(File::open(root)?).map_err(io::Error::other)?;
+    let workspace = Workspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WORKSPACE, workspace)])?;
     let environment = environment.with_plugin(
         "phenix-tools.env.local.workspace",
@@ -198,7 +202,7 @@ fn workspace_environment(
         return Ok(environment);
     }
     use phenix_agent::local::workspace::edit::{EDIT, EditableWorkspace, WRITABLE, edit_tool};
-    let editable = EditableWorkspace::new(File::open(root)?).map_err(io::Error::other)?;
+    let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
     Ok(environment.with_plugin(
         "phenix-tools.env.local.workspace-edit",
@@ -210,7 +214,7 @@ fn workspace_environment(
 #[cfg(not(target_os = "linux"))]
 fn workspace_environment(
     _: Environment,
-    _: &Path,
+    _: &File,
     _: bool,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("workspace grants require Linux openat2").into())
@@ -579,5 +583,113 @@ mod tests {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(lock_session_root(&root).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod workspace_tests {
+    use super::*;
+    use phenix_agent::{
+        ToolValue, frontend::run_turn,
+        local::workspace::{
+            READ,
+            edit::{EDIT, Edit},
+        },
+    };
+
+    #[test]
+    fn granted_root_identity_and_write_authority_survive_session_composition() {
+        let root = std::env::temp_dir().join(format!("phenix-cli-workspace-{}", std::process::id()));
+        let moved = root.with_extension("moved");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("source"), "original").unwrap();
+        let read = LocalFiles::parse(&[format!("workspace={}", root.display())]).unwrap();
+        let write = LocalFiles::parse(&[format!("workspace-write={}", root.display())]).unwrap();
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("source"), "ungranted").unwrap();
+
+        for (grants, writable) in [(&read, false), (&write, true)] {
+            let host = harness::compose(
+                |context| {
+                    let tools = &context.tools["local"];
+                    assert_eq!(tools.contains_key(EDIT), writable);
+                    assert!(tools.contains_key(READ));
+                    grants.codecs().unwrap().bind(&context.tools).unwrap();
+                    MockModel {
+                        tool_by_prompt: [
+                            ("read".into(), READ.into()),
+                            ("edit".into(), EDIT.into()),
+                        ]
+                        .into(),
+                        arguments_by_prompt: [
+                            ("read".into(), "source".into()),
+                            (
+                                "edit".into(),
+                                ToolValue::new(&Edit {
+                                    path: "source".into(),
+                                    old: "original".into(),
+                                    new: "edited".into(),
+                                }),
+                            ),
+                        ]
+                        .into(),
+                        ..Default::default()
+                    }
+                },
+                grants.environment().unwrap(),
+                BTreeMap::new(),
+                Composition::default(),
+            )
+            .unwrap();
+            let generation = host.active().unwrap();
+            let run = |prompt: &str| {
+                let mut events = Vec::new();
+                run_turn(&generation, prompt.into(), 256, |event| {
+                    events.push(event.clone())
+                })
+                .unwrap();
+                events
+            };
+            assert!(run("read").contains(&AgentEvent::Delta("original".into())));
+            let events = run("edit");
+            if writable {
+                assert!(events.contains(&AgentEvent::Delta("Replaced one exact match".into())));
+                assert!(run("read").contains(&AgentEvent::Delta("edited".into())));
+            } else {
+                assert!(
+                    events.contains(&AgentEvent::Delta("tool failed: tool unavailable: ".into()))
+                );
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("source")).unwrap(),
+            "ungranted"
+        );
+        assert_eq!(
+            std::fs::read_to_string(moved.join("source")).unwrap(),
+            "edited"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(moved).unwrap();
+    }
+
+    #[test]
+    fn edit_codec_round_trips_native_arguments_and_rejects_extra_fields() {
+        use serde_json::json;
+        let codec = workspace_edit_codec();
+        let value = json!({"path": "source", "old": "α", "new": "β"});
+        let native = codec.decode(value.clone()).unwrap();
+        assert_eq!(codec.encode(&native).unwrap(), value);
+        assert!(
+            codec
+                .decode(json!({"path": "source", "old": "α", "new": 1}))
+                .is_err()
+        );
+        assert!(
+            codec
+                .decode(json!({"path": "source", "old": "α", "new": "β", "extra": true}))
+                .is_err()
+        );
     }
 }
