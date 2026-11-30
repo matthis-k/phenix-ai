@@ -4,9 +4,8 @@
 //! deliberately absent. No model or environment knows this adapter exists.
 
 use crate::{
-    AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, PROMPT_CONTRACT, capacity, model_contract,
-    prompt_contract,
-    harness::Extension,
+    AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, PROMPT_CONTRACT, capacity, harness::Extension,
+    model_contract, prompt_contract,
 };
 use phenix_graph::{
     ComponentDef, InputKey, NetworkError, OutputKey,

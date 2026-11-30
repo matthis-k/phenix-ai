@@ -1397,6 +1397,7 @@ dependencies = [
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-storage",
+ "serde_json",
 ]
 
 [[package]]

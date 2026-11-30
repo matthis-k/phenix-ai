@@ -3,8 +3,8 @@
 //! credentials, implicit filesystem path, or process-global session identity.
 
 use crate::{
-    AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall, ToolResult,
-    ToolOutcome, ToolValue, feedback_contract,
+    AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall,
+    ToolOutcome, ToolResult, ToolValue, feedback_contract,
     frontend::{Turn, TurnPoll},
     harness::Extension,
     model::context::{ContextSource, ModelContext},
