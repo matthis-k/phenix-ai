@@ -11,4 +11,4 @@ phenix-storage = { path = "../phenix-storage" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom = "0.4"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }

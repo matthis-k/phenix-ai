@@ -96,3 +96,22 @@ subject to umask. Publication can succeed even if directory sync subsequently
 fails; a crash before rename can leave a temporary file. No implicit directory
 creation. As with editing, a trusted workspace is required; directory handles
 retain authority if a directory is renamed by another process.
+
+### Approved commands (Linux)
+
+An explicit workspace grant can additionally select fixed command aliases:
+
+```sh
+phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY \
+  workspace-write=/absolute/project 'command:check=["/absolute/path/to/cargo","check"]'
+```
+
+The model sees the alias `check`, not authority to supply new executable names,
+arguments, shell expressions or environment variables. Commands run with the
+host user's OS authority, not inside a filesystem sandbox. Only PATH is inherited;
+API-key variables are not passed directly. Select trusted commands and workspace
+contents; build scripts can execute arbitrary code with the user's permissions.
+The runner caps stdout and stderr at 64 KiB each and sets a 60-second deadline.
+Timeout/error kills the direct child and attempts to kill its process group
+before reaping. A daemonized descendant may escape; commands must not daemonize.
+ACP cancellation retires the turn but does not yet interrupt running commands.

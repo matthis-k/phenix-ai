@@ -89,6 +89,7 @@ struct LocalFiles {
     files: BTreeMap<String, PathBuf>,
     workspace: Option<File>,
     writable: bool,
+    commands: BTreeMap<String, Vec<String>>,
 }
 
 impl LocalFiles {
@@ -96,10 +97,18 @@ impl LocalFiles {
         let mut files = BTreeMap::new();
         let mut workspace = None;
         let mut writable = false;
+        let mut commands = BTreeMap::new();
         for spec in specs {
             let (alias, path) = spec
                 .split_once('=')
                 .ok_or_else(|| io::Error::other("expected file alias or workspace grant"))?;
+            if let Some(name) = alias.strip_prefix("command:") {
+                let argv: Vec<String> = serde_json::from_str(path).map_err(io::Error::other)?;
+                if commands.insert(name.to_owned(), argv).is_some() {
+                    return Err(io::Error::other("duplicate command alias"));
+                }
+                continue;
+            }
             if matches!(alias, "workspace" | "workspace-write") {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
@@ -128,10 +137,14 @@ impl LocalFiles {
             }
             files.insert(alias.to_owned(), PathBuf::from(path));
         }
+        if !commands.is_empty() && workspace.is_none() {
+            return Err(io::Error::other("command grants require an explicit workspace"));
+        }
         Ok(Self {
             files,
             workspace,
             writable,
+            commands,
         })
     }
 
@@ -139,6 +152,9 @@ impl LocalFiles {
         let mut environment = Environment::new();
         if let Some(root) = &self.workspace {
             environment = workspace_environment(environment, root, self.writable)?;
+            if !self.commands.is_empty() {
+                environment = command_environment(environment, root, &self.commands)?;
+            }
         }
         if self.files.is_empty() {
             return Ok(environment);
@@ -263,6 +279,37 @@ fn workspace_edit_codec() -> phenix_provider_json::Codec {
         },
         |edit| Ok(json!({"path": edit.path, "old": edit.old, "new": edit.new})),
     )
+}
+
+#[cfg(target_os = "linux")]
+fn command_environment(
+    environment: Environment,
+    root: &File,
+    aliases: &BTreeMap<String, Vec<String>>,
+) -> Result<Environment, Box<dyn Error + Send + Sync>> {
+    use phenix_agent::local::command::{COMMANDS, Commands, RUN, run_tool};
+    let commands = Commands::new(
+        root.try_clone()?,
+        aliases.clone(),
+        std::time::Duration::from_secs(60),
+    )
+    .map_err(io::Error::other)?;
+    let names = aliases.keys().cloned().collect::<Vec<_>>().join(", ");
+    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(COMMANDS, commands)])?;
+    Ok(environment.with_plugin(
+        "phenix-tools.env.local.commands",
+        run_tool().description(format!("Run an approved fixed command. Aliases: {names}")),
+        BTreeMap::from([(RUN.into(), resources)]),
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn command_environment(
+    _: Environment,
+    _: &File,
+    _: &BTreeMap<String, Vec<String>>,
+) -> Result<Environment, Box<dyn Error + Send + Sync>> {
+    Err(io::Error::other("command grants require Linux").into())
 }
 
 #[cfg(target_os = "linux")]
