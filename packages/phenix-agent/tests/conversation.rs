@@ -186,3 +186,82 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
         assert_eq!(exchange.failure, None);
     }
 }
+
+#[test]
+fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_turn() {
+    use phenix_agent::{
+        frontend::TurnPoll,
+        model::fake::{FakeArguments, tool_roundtrip},
+        tools::Tool,
+    };
+
+    let registry = Registry::new();
+    registry.mount_memory("conversation").unwrap();
+    let address = Address::parse("store://conversation/turns").unwrap();
+    registry.register(&address, TurnCodec.schema()).unwrap();
+    let session = registry.session([Grant::new(
+        Scope::Dataset(address.clone()),
+        [Operation::Read, Operation::Write],
+    )]);
+    let history = Conversation::new(session, address, 8, 128 * 1024);
+    for advanced in [false, true] {
+        let environment = if advanced { "reference" } else { "local" };
+        let tools = || {
+            Environment::new().with_tool(Tool::new("repeat", |args: FakeArguments| {
+                Ok(args.text.repeat(args.count as usize))
+            }))
+        };
+        let additional = if advanced {
+            BTreeMap::from([("reference".into(), tools())])
+        } else {
+            BTreeMap::new()
+        };
+        let host = harness::compose(
+            |context| tool_roundtrip(history.context(context.clone()), environment),
+            tools(),
+            additional,
+            Composition {
+                extensions: vec![conversation::extension()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let generation = host.active().unwrap();
+        let before = history.load().unwrap();
+        let mut cancelled = history.begin(&generation, "cancel".into()).unwrap();
+        let TurnPoll::Job(job) = cancelled.poll().unwrap() else {
+            panic!("expected an owned job");
+        };
+        cancelled.cancel().unwrap();
+        assert!(cancelled.complete_job(job.run()).is_err());
+        assert_eq!(history.load().unwrap(), before);
+        drop(cancelled);
+
+        let mut turn = history.begin(&generation, "ab".into()).unwrap();
+        let mut settled = false;
+        for _ in 0..256 {
+            match turn.poll().unwrap() {
+                TurnPoll::Events(_) => assert_eq!(history.load().unwrap(), before),
+                TurnPoll::Job(job) => {
+                    let completion = std::thread::scope(|scope| {
+                        scope.spawn(move || job.run()).join().unwrap()
+                    });
+                    assert!(turn.complete_job(completion).is_ok());
+                    assert_eq!(history.load().unwrap(), before);
+                }
+                TurnPoll::Complete => {
+                    settled = true;
+                    break;
+                }
+                _ => panic!("unexpected poll result"),
+            }
+        }
+        assert!(settled);
+        let records = history.load().unwrap();
+        assert_eq!(records.len(), before.len() + 1);
+        let record = records.last().unwrap();
+        assert_eq!(record.assistant, "fake: abab");
+        assert_eq!(record.tools[0].call.environment, environment);
+        assert_eq!(record.tools[0].output.decode::<String>().unwrap(), "abab");
+    }
+}

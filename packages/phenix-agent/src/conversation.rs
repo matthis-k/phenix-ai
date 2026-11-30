@@ -5,7 +5,7 @@
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall,
     ToolOutcome, ToolValue, feedback_contract,
-    frontend::run_turn_observed,
+    frontend::{Turn, TurnPoll},
     harness::Extension,
     model::context::{ContextSource, ModelContext},
 };
@@ -16,7 +16,7 @@ use phenix_graph::{
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
 use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Codec, Error, Schema, Session};
-use std::cell::Cell;
+use phenix_graph::process::CompletedStep;
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The failure is absent on success. No live invocation or provider handle
@@ -196,16 +196,13 @@ impl Conversation {
         })
     }
 
-    /// Persist only after the native request has settled successfully.
-    /// Streaming events may already be visible when persistence fails;
-    /// the returned error must not be interpreted as external-effect rollback.
-    pub fn run_turn(
-        &self,
-        generation: &Generation,
+    /// Begin one durable turn using the ordinary native request driver.
+    /// The caller owns job execution and explicit cancellation.
+    pub fn begin<'a>(
+        &'a self,
+        generation: &'a Generation,
         prompt: String,
-        budget: usize,
-        mut emit: impl FnMut(&AgentEvent),
-    ) -> Result<(), CallbackError> {
+    ) -> Result<ConversationTurn<'a>, CallbackError> {
         let index = self.load()?.len();
         if index >= self.max_turns || prompt.len() > self.max_turn_bytes {
             return Err(std::io::Error::other("conversation capacity exhausted").into());
@@ -213,82 +210,192 @@ impl Conversation {
         let capture = generation
             .compiled()
             .bind_capture(CAPTURE, OutputKey::<ModelInput>::new(CAPTURE))?;
-        let mut assistant = String::new();
-        let mut requested = Vec::new();
-        let mut completed = Vec::new();
-        let bytes = Cell::new(prompt.len());
-        let overflow = Cell::new(false);
-        let account = |amount: usize| {
-            bytes.set(bytes.get().saturating_add(amount));
-            if bytes.get() > self.max_turn_bytes {
-                overflow.set(true);
-            }
-            !overflow.get()
-        };
-        run_turn_observed(
-            generation,
-            prompt.clone(),
-            budget,
-            vec![capture],
-            |event| {
-                match event {
-                    AgentEvent::Delta(text) => {
-                        if account(text.len()) {
-                            assistant.push_str(text);
+        let mut turn = Turn::begin(generation, prompt.clone())?;
+        turn.observe(capture);
+        Ok(ConversationTurn {
+            turn,
+            conversation: self,
+            index,
+            bytes: prompt.len(),
+            record: Some(TurnRecord {
+                prompt,
+                assistant: String::new(),
+                tools: Vec::new(),
+            }),
+            requested: Vec::new(),
+            completed: Vec::new(),
+        })
+    }
+
+    /// Synchronous convenience using the same durable driver as external
+    /// frontends. Streamed output and external effects cannot be rolled back.
+    pub fn run_turn(
+        &self,
+        generation: &Generation,
+        prompt: String,
+        budget: usize,
+        mut emit: impl FnMut(&AgentEvent),
+    ) -> Result<(), CallbackError> {
+        let mut turn = self.begin(generation, prompt)?;
+        let result = (|| -> Result<(), CallbackError> {
+            let mut remaining = budget;
+            loop {
+                match turn.poll()? {
+                    TurnPoll::Events(events) => {
+                        for event in events {
+                            emit(&event);
                         }
                     }
-                    AgentEvent::ToolRequested(call) if account(call.encode().len()) => {
-                        requested.push((assistant.len() as u64, call.clone()));
+                    TurnPoll::Job(job) => {
+                        if remaining == 0 {
+                            return Err(std::io::Error::other("turn step budget exhausted").into());
+                        }
+                        remaining -= 1;
+                        turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                     }
-                    _ => {}
+                    TurnPoll::Waiting => {
+                        return Err(
+                            std::io::Error::other("turn requires an external wake or worker").into(),
+                        );
+                    }
+                    TurnPoll::Complete => return Ok(()),
+                    TurnPoll::Observation { .. } => unreachable!("internal feedback capture"),
                 }
-                emit(event);
-            },
-            |_, packet| {
-                let Some(ModelInput::ToolResult(result)) = packet.value().borrow::<ModelInput>()
-                else {
-                    return Err(std::io::Error::other("expected correlated tool result").into());
-                };
-                let (output, failure) = match result.outcome() {
-                    ToolOutcome::Succeeded { output } => (output, None),
-                    ToolOutcome::Failed { output, reason } => (output, Some(reason)),
-                };
-                if account(
-                    output
-                        .encode()
-                        .len()
-                        .saturating_add(failure.map_or(0, String::len)),
-                ) {
-                    completed.push((
+            }
+        })();
+        result.map_err(|error| turn.turn.cleanup_error(error))
+    }
+}
+
+/// Incremental persistence adapter. Native Turn remains the sole owner of
+/// admission, scheduling, correlation, ticket retirement and request release.
+/// Complete is returned only after the transcript has been committed.
+pub struct ConversationTurn<'a> {
+    turn: Turn<'a>,
+    conversation: &'a Conversation,
+    index: usize,
+    bytes: usize,
+    record: Option<TurnRecord>,
+    requested: Vec<(u64, ToolCall)>,
+    completed: Vec<(ToolCall, ToolValue, Option<String>)>,
+}
+
+impl ConversationTurn<'_> {
+    fn account(&mut self, amount: usize) -> Result<(), CallbackError> {
+        self.bytes = self.bytes.saturating_add(amount);
+        if self.bytes > self.conversation.max_turn_bytes {
+            return Err(std::io::Error::other("conversation turn exceeds byte limit").into());
+        }
+        Ok(())
+    }
+
+    fn record_event(&mut self, event: &AgentEvent) -> Result<(), CallbackError> {
+        match event {
+            AgentEvent::Delta(text) => {
+                self.account(text.len())?;
+                self.record
+                    .as_mut()
+                    .expect("active conversation turn")
+                    .assistant
+                    .push_str(text);
+            }
+            AgentEvent::ToolRequested(call) => {
+                self.account(call.encode().len())?;
+                let position = self
+                    .record
+                    .as_ref()
+                    .expect("active conversation turn")
+                    .assistant
+                    .len() as u64;
+                self.requested.push((position, call.clone()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Poll the native driver, retaining its internal feedback capture.
+    /// On failure cancel or drop this turn; it cannot be resumed.
+    pub fn poll(&mut self) -> Result<TurnPoll, CallbackError> {
+        if self.record.is_none() {
+            return Err(std::io::Error::other("conversation turn is closed").into());
+        }
+        let result = self.poll_inner();
+        if result.is_err() {
+            self.record = None;
+        }
+        result
+    }
+
+    fn poll_inner(&mut self) -> Result<TurnPoll, CallbackError> {
+        loop {
+            match self.turn.poll()? {
+                TurnPoll::Events(events) => {
+                    for event in &events {
+                        self.record_event(event)?;
+                    }
+                    return Ok(TurnPoll::Events(events));
+                }
+                TurnPoll::Observation { packet, .. } => {
+                    let Some(ModelInput::ToolResult(result)) = packet.value().borrow::<ModelInput>()
+                    else {
+                        return Err(std::io::Error::other("expected correlated tool result").into());
+                    };
+                    let (output, failure) = match result.outcome() {
+                        ToolOutcome::Succeeded { output } => (output, None),
+                        ToolOutcome::Failed { output, reason } => (output, Some(reason)),
+                    };
+                    self.account(
+                        output
+                            .encode()
+                            .len()
+                            .saturating_add(failure.map_or(0, String::len)),
+                    )?;
+                    self.completed.push((
                         result.invocation().call().clone(),
                         output.clone(),
                         failure.cloned(),
                     ));
                 }
-                Ok(())
-            },
-        )?;
-        if overflow.get() || requested.len() != completed.len() {
-            return Err(std::io::Error::other("incomplete or oversized conversation turn").into());
-        }
-        let mut tools = Vec::new();
-        for ((position, call), (actual, output, failure)) in requested.into_iter().zip(completed) {
-            if call != actual {
-                return Err(std::io::Error::other("conversation tool feedback mismatch").into());
+                TurnPoll::Complete => {
+                    let mut record = self.record.take().expect("active conversation turn");
+                    if self.requested.len() != self.completed.len() {
+                        return Err(std::io::Error::other("incomplete conversation turn").into());
+                    }
+                    for ((position, call), (actual, output, failure)) in
+                        self.requested.drain(..).zip(self.completed.drain(..))
+                    {
+                        if call != actual {
+                            return Err(
+                                std::io::Error::other("conversation tool feedback mismatch").into()
+                            );
+                        }
+                        record.tools.push(ToolExchange {
+                            position,
+                            call,
+                            output,
+                            failure,
+                        });
+                    }
+                    self.conversation.append(self.index, &record)?;
+                    return Ok(TurnPoll::Complete);
+                }
+                other => return Ok(other),
             }
-            tools.push(ToolExchange {
-                position,
-                call,
-                output,
-                failure,
-            });
         }
-        let record = TurnRecord {
-            prompt,
-            assistant,
-            tools,
-        };
-        self.append(index, &record)?;
-        Ok(())
+    }
+
+    /// Submit the native job completion without changing ticket ownership.
+    pub fn complete_job(
+        &self,
+        completion: CompletedStep,
+    ) -> Result<(), (CallbackError, Box<CompletedStep>)> {
+        self.turn.complete_job(completion)
+    }
+
+    /// Retire the native request and discard its uncommitted transcript.
+    pub fn cancel(&mut self) -> Result<(), CallbackError> {
+        self.record = None;
+        self.turn.cancel()
     }
 }

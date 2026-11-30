@@ -220,7 +220,7 @@ impl<'a> Turn<'a> {
         Ok(())
     }
 
-    fn cleanup_error(&mut self, error: CallbackError) -> CallbackError {
+    pub(crate) fn cleanup_error(&mut self, error: CallbackError) -> CallbackError {
         match self.cancel() {
             Ok(()) => error,
             Err(cleanup) => {
