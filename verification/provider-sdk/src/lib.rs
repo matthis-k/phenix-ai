@@ -1,5 +1,5 @@
 //! Candidate SDK acceptance. Only fixtures describe wire frames; the SDK
-//! handles requests, streaming, tool parsing and feedback for both protocols.
+//! handles requests, streaming, tool parsing and feedback for each protocol.
 #[cfg(test)]
 mod tests {
     use futures::StreamExt;
@@ -74,10 +74,10 @@ mod tests {
         let mut reader = BufReader::new(socket);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        let path = if kind == AdapterKind::Anthropic {
-            "/v1/messages"
-        } else {
-            "/v1/chat/completions"
+        let path = match kind {
+            AdapterKind::Anthropic => "/v1/messages",
+            AdapterKind::OpenAIResp => "/v1/responses",
+            _ => "/v1/chat/completions",
         };
         assert!(line.starts_with(&format!("POST {path} ")), "{line}");
         let mut length = None;
@@ -132,7 +132,89 @@ mod tests {
         )
     }
 
+    // Responses distinguishes the output item ID from the tool correlation ID.
+    // Both must survive SDK conversion; a result is paired by call_id.
+    fn responses_frames(tool: bool, status: &str) -> String {
+        let part = json!({"type": "output_text", "text": TEXT, "annotations": [], "logprobs": []});
+        let message = json!({
+            "id": "msg_fixture", "type": "message", "role": "assistant",
+            "status": "completed", "content": [part.clone()]
+        });
+        let call = json!({
+            "id": "fc_fixture", "type": "function_call", "call_id": "call_fixture",
+            "name": "lookup", "arguments": "{\"value\":\"query\"}", "status": "completed"
+        });
+        let mut output = vec![message.clone()];
+        if tool {
+            output.push(call.clone());
+        }
+        let response = |status: &str, output: Value, usage: Value| json!({
+            "id": "resp_fixture", "object": "response", "model": "fixture-model",
+            "created_at": 1, "status": status, "output": output, "usage": usage,
+            "error": null, "incomplete_details": if status == "incomplete" {
+                json!({"reason": "max_output_tokens"})
+            } else { Value::Null }
+        });
+        let mut sequence = 0;
+        let mut out = String::new();
+        let mut emit = |kind: &str, mut value: Value| {
+            value["type"] = json!(kind);
+            value["sequence_number"] = json!(sequence);
+            sequence += 1;
+            out += &event(kind, value);
+        };
+        emit("response.created", json!({"response": response("in_progress", json!([]), Value::Null)}));
+        emit("response.output_item.added", json!({
+            "output_index": 0, "item": {"id": "msg_fixture", "type": "message",
+                "role": "assistant", "status": "in_progress", "content": []}
+        }));
+        emit("response.content_part.added", json!({
+            "item_id": "msg_fixture", "output_index": 0, "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []}
+        }));
+        emit("response.output_text.delta", json!({
+            "item_id": "msg_fixture", "output_index": 0, "content_index": 0,
+            "delta": TEXT, "logprobs": []
+        }));
+        emit("response.output_text.done", json!({
+            "item_id": "msg_fixture", "output_index": 0, "content_index": 0,
+            "text": TEXT, "logprobs": []
+        }));
+        emit("response.content_part.done", json!({
+            "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "part": part
+        }));
+        emit("response.output_item.done", json!({"output_index": 0, "item": message}));
+        if tool {
+            emit("response.output_item.added", json!({
+                "output_index": 1, "item": {"id": "fc_fixture", "type": "function_call",
+                    "call_id": "call_fixture", "name": "lookup", "arguments": "", "status": "in_progress"}
+            }));
+            for delta in ["{\"value\":", "\"query\"}"] {
+                emit("response.function_call_arguments.delta", json!({
+                    "item_id": "fc_fixture", "output_index": 1, "delta": delta
+                }));
+            }
+            emit("response.function_call_arguments.done", json!({
+                "item_id": "fc_fixture", "output_index": 1, "name": "lookup",
+                "arguments": "{\"value\":\"query\"}"
+            }));
+            emit("response.output_item.done", json!({"output_index": 1, "item": call}));
+        }
+        emit(
+            if status == "completed" { "response.completed" } else { "response.incomplete" },
+            json!({"response": response(status, json!(output), json!({
+                "input_tokens": 12, "output_tokens": 3, "total_tokens": 15,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0}
+            }))}),
+        );
+        out
+    }
+
     fn frames(kind: AdapterKind, tool: bool) -> String {
+        if kind == AdapterKind::OpenAIResp {
+            return responses_frames(tool, "completed");
+        }
         if kind == AdapterKind::Anthropic {
             let mut out = event("message_start", json!({
                 "type": "message_start",
@@ -200,11 +282,12 @@ mod tests {
 
     // This is application acceptance policy, not a provider parser. A
     // synthetic End event or EOF alone cannot authorize a tool or commit.
-    fn accepted(end: &StreamEnd) -> bool {
+    fn accepted(kind: AdapterKind, end: &StreamEnd) -> bool {
         let calls = end.captured_tool_calls().map_or(0, |calls| calls.len());
         match end.captured_stop_reason.as_ref().map(|reason| reason.raw()) {
             Some("stop" | "end_turn" | "stop_sequence") => calls == 0,
             Some("tool_calls" | "tool_use") => calls == 1,
+            Some("completed") if kind == AdapterKind::OpenAIResp => calls <= 1,
             _ => false,
         }
     }
@@ -213,6 +296,7 @@ mod tests {
         client: &Client,
         target: ServiceTarget,
         request: ChatRequest,
+        kind: AdapterKind,
     ) -> StreamEnd {
         let options = ChatOptions::default()
             .with_max_tokens(64)
@@ -240,14 +324,14 @@ mod tests {
         }
         assert_eq!(text, TEXT);
         let end = terminal.expect("SDK must expose a terminal event");
-        assert!(accepted(&end), "unacceptable terminal stop");
+        assert!(accepted(kind, &end), "unacceptable terminal stop: {:?}", end.captured_stop_reason);
         assert!(end.captured_usage.is_some());
         end
     }
 
     #[tokio::test]
-    async fn sdk_handles_both_protocols_with_typed_native_arguments_and_feedback() {
-        for kind in [AdapterKind::OpenAI, AdapterKind::Anthropic] {
+    async fn sdk_handles_three_protocols_with_typed_native_arguments_and_feedback() {
+        for kind in [AdapterKind::OpenAI, AdapterKind::Anthropic, AdapterKind::OpenAIResp] {
             let listener = listener();
             let target = target(&listener, kind);
             let fixture = thread::spawn(move || {
@@ -259,8 +343,19 @@ mod tests {
 
                 let mut socket = accept(&listener);
                 let body = request(&mut socket, kind);
-                let messages = &body["messages"];
-                if kind == AdapterKind::Anthropic {
+                let messages = if kind == AdapterKind::OpenAIResp {
+                    &body["input"]
+                } else {
+                    &body["messages"]
+                };
+                if kind == AdapterKind::OpenAIResp {
+                    let items = messages.as_array().expect("Responses input items");
+                    assert!(items.iter().any(|item| item["type"] == "function_call"
+                        && item["call_id"] == "call_fixture"));
+                    assert!(items.iter().any(|item| item["type"] == "function_call_output"
+                        && item["call_id"] == "call_fixture"
+                        && item["output"] == "native result"));
+                } else if kind == AdapterKind::Anthropic {
                     assert!(messages.to_string().contains("tool_use"));
                     assert!(messages.to_string().contains("tool_result"));
                 } else {
@@ -278,7 +373,7 @@ mod tests {
                     "required": ["value"],
                     "additionalProperties": false
                 }))]);
-            let end = collect(&client, target.clone(), request.clone()).await;
+            let end = collect(&client, target.clone(), request.clone(), kind).await;
             let calls = end.captured_tool_calls().unwrap();
             assert_eq!(calls.len(), 1);
             let call = calls[0];
@@ -290,7 +385,7 @@ mod tests {
             assert_eq!(codec.encode(&native).unwrap(), json!("query"));
             let feedback = ToolResponse::from_tool_call(call, "native result");
             let request = request.append_tool_use_from_stream_end(&end, feedback);
-            let end = collect(&client, target, request).await;
+            let end = collect(&client, target, request, kind).await;
             assert!(end.captured_tool_calls().is_none_or(|calls| calls.is_empty()));
             fixture.join().unwrap();
         }
@@ -352,7 +447,7 @@ mod tests {
                 match item {
                     Err(_) => break,
                     Ok(ChatStreamEvent::End(end)) => {
-                        assert!(!accepted(&end), "redirect accepted as completed turn");
+                        assert!(!accepted(AdapterKind::OpenAI, &end), "redirect accepted as completed turn");
                     }
                     Ok(ChatStreamEvent::Chunk(_)) => panic!("redirect produced model text"),
                     _ => {}
@@ -382,6 +477,7 @@ mod tests {
                 })),
             ),
             (AdapterKind::OpenAI, String::new()),
+            (AdapterKind::OpenAIResp, responses_frames(false, "incomplete")),
         ] {
             let listener = listener();
             let target = target(&listener, kind);
@@ -403,7 +499,7 @@ mod tests {
                     match item {
                         Err(_) => break,
                         Ok(ChatStreamEvent::End(end)) => {
-                            assert!(!accepted(&end), "incomplete or limited stream accepted");
+                            assert!(!accepted(kind, &end), "incomplete or limited stream accepted");
                         }
                         _ => {}
                     }
