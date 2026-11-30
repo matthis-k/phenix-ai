@@ -17,6 +17,18 @@ phenix-agent acp-fake advanced
 These are stdio ACP agents, not interactive terminal commands. This first
 slice supports initialize, session/new, session/prompt and session/cancel.
 Session histories are isolated in memory in the fixture; session/load,
-production provider configuration and physical I/O preemption are not
-implemented. The fixture ignores working-directory authority rather than
+physical I/O preemption and session restoration are not implemented. The fixture ignores working-directory authority rather than
 implicitly granting access. P2 uses the same frontend without special wiring.
+
+For a real OpenAI model, select an explicit environment key source and a
+launcher-owned private directory on Unix:
+
+```sh
+mkdir -m 700 -p "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
+phenix-agent acp-openai local "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions" MODEL OPENAI_API_KEY
+```
+
+Each ACP session receives its own SQLite conversation under a newly created
+private directory. No client-controlled working directory or session ID is
+used as a storage path. Session reopening, provider selection via ACP and real
+local tools are not enabled by this launcher yet.
