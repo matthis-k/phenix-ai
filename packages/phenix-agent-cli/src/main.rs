@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter> local <private-directory> <model> <credential-source> [workspace=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -88,21 +88,24 @@ fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Sen
 struct LocalFiles {
     files: BTreeMap<String, PathBuf>,
     workspace: Option<PathBuf>,
+    writable: bool,
 }
 
 impl LocalFiles {
     fn parse(specs: &[String]) -> io::Result<Self> {
         let mut files = BTreeMap::new();
         let mut workspace = None;
+        let mut writable = false;
         for spec in specs {
             let (alias, path) = spec.split_once('=').ok_or_else(|| {
-                io::Error::other("expected alias=/absolute/file or workspace=/absolute/root")
+                io::Error::other("expected file alias or workspace grant")
             })?;
-            if alias == "workspace" {
+            if matches!(alias, "workspace" | "workspace-write") {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
                 }
                 workspace = Some(PathBuf::from(path));
+                writable = alias == "workspace-write";
                 continue;
             }
             if alias.is_empty()
@@ -118,13 +121,17 @@ impl LocalFiles {
             }
             files.insert(alias.to_owned(), PathBuf::from(path));
         }
-        Ok(Self { files, workspace })
+        Ok(Self {
+            files,
+            workspace,
+            writable,
+        })
     }
 
     fn environment(&self) -> Result<Environment, Box<dyn Error + Send + Sync>> {
         let mut environment = Environment::new();
         if let Some(root) = &self.workspace {
-            environment = workspace_environment(environment, root)?;
+            environment = workspace_environment(environment, root, self.writable)?;
         }
         if self.files.is_empty() {
             return Ok(environment);
@@ -162,6 +169,10 @@ impl LocalFiles {
         if !self.files.is_empty() || self.workspace.is_some() {
             codecs.register(phenix_provider_json::text())?;
         }
+        #[cfg(target_os = "linux")]
+        if self.writable {
+            codecs.register(workspace_edit_codec())?;
+        }
         Ok(codecs)
     }
 }
@@ -170,6 +181,7 @@ impl LocalFiles {
 fn workspace_environment(
     environment: Environment,
     root: &Path,
+    writable: bool,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
     if !std::fs::symlink_metadata(root)?.is_dir() {
@@ -177,10 +189,21 @@ fn workspace_environment(
     }
     let workspace = Workspace::new(File::open(root)?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WORKSPACE, workspace)])?;
-    Ok(environment.with_plugin(
+    let environment = environment.with_plugin(
         "phenix-tools.env.local.workspace",
         ReadWorkspace,
         BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
+    );
+    if !writable {
+        return Ok(environment);
+    }
+    use phenix_agent::local::workspace::edit::{EDIT, EditableWorkspace, WRITABLE, edit_tool};
+    let editable = EditableWorkspace::new(File::open(root)?).map_err(io::Error::other)?;
+    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
+    Ok(environment.with_plugin(
+        "phenix-tools.env.local.workspace-edit",
+        edit_tool(),
+        BTreeMap::from([(EDIT.into(), resources)]),
     ))
 }
 
@@ -188,8 +211,45 @@ fn workspace_environment(
 fn workspace_environment(
     _: Environment,
     _: &Path,
+    _: bool,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("workspace grants require Linux openat2").into())
+}
+
+#[cfg(target_os = "linux")]
+fn workspace_edit_codec() -> phenix_provider_json::Codec {
+    use phenix_agent::local::workspace::edit::Edit;
+    use serde_json::{Value, json};
+    phenix_provider_json::Codec::new::<Edit>(
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old": {"type": "string"},
+                "new": {"type": "string"}
+            },
+            "required": ["path", "old", "new"],
+            "additionalProperties": false
+        }),
+        |value: Value| {
+            let field = |name: &str| {
+                value[name].as_str().map(str::to_owned).ok_or_else(|| {
+                    phenix_graph::Failure::application_message("invalid workspace edit arguments")
+                })
+            };
+            if value.as_object().is_none_or(|object| object.len() != 3) {
+                return Err(phenix_graph::Failure::application_message(
+                    "invalid workspace edit arguments",
+                ));
+            }
+            Ok(Edit {
+                path: field("path")?,
+                old: field("old")?,
+                new: field("new")?,
+            })
+        },
+        |edit| Ok(json!({"path": edit.path, "old": edit.old, "new": edit.new})),
+    )
 }
 
 fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + Sync>> {

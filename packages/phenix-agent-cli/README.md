@@ -76,3 +76,14 @@ resolution denies symlinks, absolute/parent paths and mount crossings; there
 is no fallback on unsupported kernels. The host must choose a root whose
 contents are appropriate to send to the selected model provider (including
 hidden files and hardlinks). No writes or command execution are granted.
+
+### Explicit file editing
+
+Use `workspace-write=/absolute/root` instead of `workspace=/absolute/root` to
+add the independently granted `workspace-edit` tool. It takes a relative path,
+nonempty old text and replacement text; the old text must occur exactly once,
+including overlapping matches. Existing regular UTF-8 files only, with one
+hardlink and a 128 KiB limit before and after. Edits preserve the inode; a
+cooperating file lock serializes calls. This is not atomic crash-safe editing
+or a CAS against non-cooperating editors; an I/O error can leave partial changes.
+Use version control and a trusted workspace. No creation, deletion or commands.

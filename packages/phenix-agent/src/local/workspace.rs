@@ -4,6 +4,8 @@
 use crate::tools::Tool;
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, openat2};
+
+pub mod edit;
 use std::{
     fs::File,
     io::Read,
@@ -30,6 +32,15 @@ impl Workspace {
     }
 
     fn open(&self, path: &str, directory: bool) -> Result<File, String> {
+        let flags = if directory {
+            OFlags::RDONLY | OFlags::DIRECTORY
+        } else {
+            OFlags::RDONLY
+        };
+        self.open_flags(path, flags)
+    }
+
+    fn open_flags(&self, path: &str, flags: OFlags) -> Result<File, String> {
         if path.is_empty()
             || path.len() > 4096
             || path.chars().any(char::is_control)
@@ -40,10 +51,7 @@ impl Workspace {
         {
             return Err("expected a relative workspace path".into());
         }
-        let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        if directory {
-            flags |= OFlags::DIRECTORY;
-        }
+        let flags = flags | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let fd = openat2(
             &self.root,
             path,
