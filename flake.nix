@@ -148,28 +148,30 @@
         configPath = "ci/flake-check-config.nix";
         libraryRef = phenix-flake-ci.rev;
       };
-      packages.${system}.kernel-smoke = mkRust {
-        name = "kernel-smoke";
-        packages = [ "phenix-kernel" ];
-        release = true;
-        command = "cargo build --locked --offline -p phenix-kernel --release --example basic";
-        installPhase = ''
-          mkdir -p "$out/bin"
-          install -m755 target/release/examples/basic "$out/bin/kernel-smoke"
-          "$out/bin/kernel-smoke"
-        '';
-      };
-      packages.${system}.phenix-agent = mkRust {
-        name = "agent-cli";
-        packages = [ "phenix-agent-cli" ];
-        release = true;
-        command = "cargo build --locked --offline -p phenix-agent-cli --release";
-        installPhase = ''
-          mkdir -p "$out/bin"
-          install -m755 target/release/phenix-agent "$out/bin/phenix-agent"
-          printf 'smoke\n' | "$out/bin/phenix-agent" fake local :memory:
-          printf 'smoke\n' | "$out/bin/phenix-agent" fake advanced :memory:
-        '';
+      packages.${system} = {
+        kernel-smoke = mkRust {
+          name = "kernel-smoke";
+          packages = [ "phenix-kernel" ];
+          release = true;
+          command = "cargo build --locked --offline -p phenix-kernel --release --example basic";
+          installPhase = ''
+            mkdir -p "$out/bin"
+            install -m755 target/release/examples/basic "$out/bin/kernel-smoke"
+            "$out/bin/kernel-smoke"
+          '';
+        };
+        phenix-agent = mkRust {
+          name = "agent-cli";
+          packages = [ "phenix-agent-cli" ];
+          release = true;
+          command = "cargo build --locked --offline -p phenix-agent-cli --release";
+          installPhase = ''
+            mkdir -p "$out/bin"
+            install -m755 target/release/phenix-agent "$out/bin/phenix-agent"
+            printf 'smoke\n' | "$out/bin/phenix-agent" fake local :memory:
+            printf 'smoke\n' | "$out/bin/phenix-agent" fake advanced :memory:
+          '';
+        };
       };
       checks.${system} = {
         docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
