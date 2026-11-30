@@ -78,7 +78,7 @@
         let
           paths = closure (map memberFor packages);
           hasCurl = lib.any (path: lib.elem path paths) [
-            "packages/phenix-provider-openai"
+            "packages/phenix-provider-sse"
             "packages/phenix-credentials"
           ];
           manifest = (pkgs.formats.toml { }).generate "Cargo.toml" (

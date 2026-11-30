@@ -8,7 +8,7 @@ phenix-agent = { path = "../phenix-agent" }
 phenix-credentials = { path = "../phenix-credentials" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-provider-json = { path = "../phenix-provider-json" }
-curl = { version = "0.4", default-features = false }
+phenix-provider-sse = { path = "../phenix-provider-sse" }
 serde_json = "1"
 sse-parse = "=0.1.0"
 zeroize = "1"

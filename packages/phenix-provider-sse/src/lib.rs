@@ -1,0 +1,190 @@
+//! Trusted provider HTTP transport, independent of agent and provider wire
+//! formats. TLS verification, no redirects/proxies, bounded transfer time
+//! and bytes, and cooperative cancellation. Callbacks may impose tighter
+//! bounds, but must return; this cannot preempt arbitrary callback code.
+use curl::easy::{Easy2, Handler, List, WriteError};
+use std::{fmt, time::Duration};
+
+pub struct Request<'a> {
+    pub endpoint: &'a str,
+    pub body: &'a [u8],
+    /// Trusted adapter headers, including any authorization. Never log them.
+    pub headers: &'a [&'a str],
+    pub timeout: Duration,
+    pub response_bytes: usize,
+}
+
+#[derive(Debug)]
+pub enum Error<E> {
+    Configuration,
+    Transfer,
+    Status(u32),
+    ContentType,
+    Cancelled,
+    Limit,
+    Consumer(E),
+}
+
+impl<E: fmt::Display> fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Configuration => write!(f, "HTTP transport configuration failed"),
+            Self::Transfer => write!(f, "HTTP transfer failed"),
+            Self::Status(status) => write!(f, "HTTP status {status}"),
+            Self::ContentType => write!(f, "response is not a successful event stream"),
+            Self::Cancelled => write!(f, "HTTP transfer cancelled"),
+            Self::Limit => write!(f, "HTTP response exceeds byte limit"),
+            Self::Consumer(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+struct Transfer<C, W, E> {
+    cancelled: C,
+    receive: W,
+    remaining: usize,
+    failure: Option<Error<E>>,
+    status: u32,
+    sse: bool,
+}
+
+impl<C, W, E> Handler for Transfer<C, W, E>
+where
+    C: Fn() -> bool,
+    W: FnMut(&[u8]) -> Result<(), E>,
+{
+    fn header(&mut self, bytes: &[u8]) -> bool {
+        let line = String::from_utf8_lossy(bytes);
+        if line.starts_with("HTTP/") {
+            self.status = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|status| status.parse().ok())
+                .unwrap_or(0);
+            self.sse = false;
+        } else if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-type")
+        {
+            self.sse = value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"));
+        }
+        true
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, WriteError> {
+        if (self.cancelled)() {
+            self.failure = Some(Error::Cancelled);
+            return Ok(0);
+        }
+        if !(200..300).contains(&self.status) {
+            return Ok(0);
+        }
+        if !self.sse {
+            self.failure = Some(Error::ContentType);
+            return Ok(0);
+        }
+        let Some(remaining) = self.remaining.checked_sub(bytes.len()) else {
+            self.failure = Some(Error::Limit);
+            return Ok(0);
+        };
+        self.remaining = remaining;
+        match (self.receive)(bytes) {
+            Ok(()) => Ok(bytes.len()),
+            Err(error) => {
+                self.failure = Some(Error::Consumer(error));
+                Ok(0)
+            }
+        }
+    }
+
+    fn progress(&mut self, _: f64, _: f64, _: f64, _: f64) -> bool {
+        !(self.cancelled)()
+    }
+}
+
+/// Perform one streaming POST. Endpoint and headers must be selected by
+/// trusted host/provider code, not model or client input. The HTTP scheme
+/// is accepted only for explicit loopback test transports by caller policy.
+/// This layer does not interpret SSE frames or retry a failed request.
+pub fn post<E>(
+    request: Request<'_>,
+    cancelled: impl Fn() -> bool,
+    receive: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), Error<E>> {
+    if request.timeout.is_zero() || request.response_bytes == 0 {
+        return Err(Error::Configuration);
+    }
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let mut handle = Easy2::new(Transfer {
+        cancelled,
+        receive,
+        remaining: request.response_bytes,
+        failure: None,
+        status: 0,
+        sse: false,
+    });
+    let configured = (|| -> Result<(), curl::Error> {
+        handle.url(request.endpoint)?;
+        handle.post(true)?;
+        handle.post_fields_copy(request.body)?;
+        handle.follow_location(false)?;
+        handle.proxy("")?;
+        handle.signal(false)?;
+        handle.ssl_verify_peer(true)?;
+        handle.ssl_verify_host(true)?;
+        handle.connect_timeout(request.timeout)?;
+        handle.timeout(request.timeout)?;
+        handle.progress(true)?;
+        let mut headers = List::new();
+        headers.append("Content-Type: application/json")?;
+        headers.append("Accept: text/event-stream")?;
+        headers.append("Expect:")?;
+        for header in request.headers {
+            headers.append(header)?;
+        }
+        handle.http_headers(headers)?;
+        Ok(())
+    })();
+    configured.map_err(|_| Error::Configuration)?;
+    let result = handle.perform();
+    if let Some(error) = handle.get_mut().failure.take() {
+        return Err(error);
+    }
+    if (handle.get_ref().cancelled)() {
+        return Err(Error::Cancelled);
+    }
+    let status = handle.get_ref().status;
+    if status >= 300 {
+        return Err(Error::Status(status));
+    }
+    result.map_err(|_| Error::Transfer)?;
+    if !(200..300).contains(&status) || !handle.get_ref().sse {
+        return Err(Error::ContentType);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_before_transport_never_invokes_consumer() {
+        let result = post(
+            Request {
+                endpoint: "https://example.invalid",
+                body: b"{}",
+                headers: &[],
+                timeout: Duration::from_secs(1),
+                response_bytes: 128,
+            },
+            || true,
+            |_| -> Result<(), ()> { panic!("cancelled transport invoked consumer") },
+        );
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+}

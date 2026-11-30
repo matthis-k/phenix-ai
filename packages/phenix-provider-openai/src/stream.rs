@@ -3,12 +3,12 @@ use crate::{
     Limits, fail,
     tools::{Exchange, WireCall},
 };
-use curl::easy::{Easy2, Handler, List, WriteError};
 use phenix_agent::model::{
     ModelOutput, ModelStream,
     status::{ProviderStatus, Usage},
 };
 use phenix_graph::{Failure, process::Cancellation};
+use phenix_provider_sse::{Error as TransportError, Request, post};
 use serde_json::Value;
 use std::{
     sync::{
@@ -308,77 +308,6 @@ fn append_fragment(target: &mut String, fragment: &Value) -> Result<(), Failure>
     }
 }
 
-struct Transfer {
-    decoder: Decoder,
-    sender: SyncSender<Item>,
-    cancelled: Arc<AtomicBool>,
-    activation: Option<Cancellation>,
-    failure: Option<Failure>,
-    status: u32,
-    sse: bool,
-}
-
-impl Transfer {
-    fn stopped(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-            || self
-                .activation
-                .as_ref()
-                .is_some_and(Cancellation::is_cancelled)
-    }
-}
-
-impl Handler for Transfer {
-    fn header(&mut self, bytes: &[u8]) -> bool {
-        let line = String::from_utf8_lossy(bytes);
-        if line.starts_with("HTTP/") {
-            self.status = line
-                .split_whitespace()
-                .nth(1)
-                .and_then(|status| status.parse().ok())
-                .unwrap_or(0);
-            self.sse = false;
-        } else if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-type")
-        {
-            self.sse = value
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"));
-        }
-        true
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> Result<usize, WriteError> {
-        if self.stopped() {
-            return Ok(0);
-        }
-        if !(200..300).contains(&self.status) {
-            return Ok(0);
-        }
-        if !self.sse {
-            self.failure = Some(fail("OpenAI response is not an event stream"));
-            return Ok(0);
-        }
-        let sender = &self.sender;
-        match self.decoder.feed(bytes, |text| {
-            sender
-                .send(Ok(ModelOutput::Delta(text)))
-                .map_err(|_| fail("OpenAI stream consumer disconnected"))
-        }) {
-            Ok(()) => Ok(bytes.len()),
-            Err(error) => {
-                self.failure = Some(error);
-                Ok(0)
-            }
-        }
-    }
-
-    fn progress(&mut self, _: f64, _: f64, _: f64, _: f64) -> bool {
-        !self.stopped()
-    }
-}
-
 fn run(
     endpoint: &str,
     key: &str,
@@ -388,50 +317,33 @@ fn run(
     cancelled: Arc<AtomicBool>,
     activation: Option<Cancellation>,
 ) -> Result<Completed, Failure> {
-    let mut handle = Easy2::new(Transfer {
-        decoder: Decoder::new(limits.response_bytes),
-        sender,
-        cancelled,
-        activation,
-        failure: None,
-        status: 0,
-        sse: false,
-    });
-    let configured = (|| -> Result<(), curl::Error> {
-        handle.url(endpoint)?;
-        handle.post(true)?;
-        handle.post_fields_copy(body)?;
-        handle.follow_location(false)?;
-        handle.proxy("")?;
-        handle.signal(false)?;
-        handle.ssl_verify_peer(true)?;
-        handle.ssl_verify_host(true)?;
-        handle.connect_timeout(limits.timeout)?;
-        handle.timeout(limits.timeout)?;
-        handle.progress(true)?;
-        let mut headers = List::new();
-        headers.append("Content-Type: application/json")?;
-        headers.append("Accept: text/event-stream")?;
-        headers.append("Expect:")?;
-        let authorization = Zeroizing::new(format!("Authorization: Bearer {key}"));
-        headers.append(&authorization)?;
-        handle.http_headers(headers)?;
-        Ok(())
-    })();
-    configured.map_err(|_| fail("OpenAI transport configuration failed"))?;
-    let result = handle.perform();
-    if let Some(error) = handle.get_mut().failure.take() {
-        return Err(error);
-    }
-    let status = handle.get_ref().status;
-    if status >= 300 {
-        return Err(fail(format!("OpenAI HTTP status {status}")));
-    }
-    result.map_err(|_| fail("OpenAI HTTP transfer failed"))?;
-    if !(200..300).contains(&status) || !handle.get_ref().sse {
-        return Err(fail("OpenAI response is not a successful event stream"));
-    }
-    handle.get_mut().decoder.finish()
+    let mut decoder = Decoder::new(limits.response_bytes);
+    let authorization = Zeroizing::new(format!("Authorization: Bearer {key}"));
+    post(
+        Request {
+            endpoint,
+            body,
+            headers: &[authorization.as_str()],
+            timeout: limits.timeout,
+            response_bytes: limits.response_bytes,
+        },
+        || {
+            cancelled.load(Ordering::Acquire)
+                || activation.as_ref().is_some_and(Cancellation::is_cancelled)
+        },
+        |bytes| {
+            decoder.feed(bytes, |text| {
+                sender
+                    .send(Ok(ModelOutput::Delta(text)))
+                    .map_err(|_| fail("OpenAI stream consumer disconnected"))
+            })
+        },
+    )
+    .map_err(|error| match error {
+        TransportError::Consumer(failure) => failure,
+        other => fail(format!("OpenAI {other}")),
+    })?;
+    decoder.finish()
 }
 
 #[cfg(test)]

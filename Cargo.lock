@@ -1474,14 +1474,21 @@ dependencies = [
 name = "phenix-provider-openai"
 version = "0.1.0"
 dependencies = [
- "curl",
  "phenix-agent",
  "phenix-credentials",
  "phenix-graph",
  "phenix-provider-json",
+ "phenix-provider-sse",
  "serde_json",
  "sse-parse",
  "zeroize",
+]
+
+[[package]]
+name = "phenix-provider-sse"
+version = "0.1.0"
+dependencies = [
+ "curl",
 ]
 
 [[package]]
