@@ -3,6 +3,7 @@ use phenix_agent::{
     AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
     ToolValue,
     conversation::{Conversation, ConversationPoll},
+    frontend::worker::JobWorker,
     harness::Extension,
     prompt_contract,
 };
@@ -170,6 +171,7 @@ impl Session {
     fn prompt(
         &mut self,
         request: PromptRequest,
+        worker: &mut JobWorker,
         mut cancelled: impl FnMut() -> bool,
         mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
     ) -> acp::Result<PromptResponse> {
@@ -216,12 +218,13 @@ impl Session {
                         return Err(internal("turn step budget exhausted"));
                     }
                     budget -= 1;
-                    let completion = job.run();
-                    if cancelled() {
+                    let Some(completion) = worker
+                        .execute(job, &mut cancelled)
+                        .map_err(|_| internal("owned job worker failed"))?
+                    else {
                         turn.cancel().map_err(|_| internal("cancel failed"))?;
-                        drop(completion);
                         return Ok(PromptResponse::new(StopReason::Cancelled));
-                    }
+                    };
                     turn.complete_job(completion)
                         .map_err(|_| internal("agent completion refused"))?;
                 }

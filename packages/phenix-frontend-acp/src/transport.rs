@@ -11,6 +11,7 @@ use acp::schema::{
 use acp::{Agent, Client, ConnectionTo, Responder};
 use agent_client_protocol as acp;
 use futures::SinkExt;
+use phenix_agent::frontend::worker::JobWorker;
 use phenix_kernel::CallbackError;
 use std::{
     collections::BTreeMap,
@@ -134,11 +135,12 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Stable ACP v1; load is advertised only for a restorable session factory.
-/// Cancellation remains cooperative between native owned jobs.
+/// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
     restorable: bool,
     mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
 ) -> Result<(), CallbackError> {
+    let mut worker = JobWorker::new()?;
     let (tx, rx) = sync_channel(16);
     let pending: Pending = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
@@ -295,6 +297,7 @@ pub fn serve(
                 } else if let Some(session) = sessions.get_mut(&request.session_id.to_string()) {
                     session.prompt(
                         request,
+                        &mut worker,
                         || closed.load(Ordering::Acquire) || flag.load(Ordering::Acquire),
                         |update| peer.send_notification(update),
                     )

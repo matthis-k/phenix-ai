@@ -60,3 +60,9 @@ phenix-agent acp-openai local /private/session-root MODEL OPENAI_API_KEY notes=/
 The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
 exercises real file reads through ACP without using a network provider.
 This slice does not grant arbitrary directory traversal, writes or shell execution.
+
+Interactive ACP runs native activation jobs on one bounded shared worker.
+A cancellation retires the request without waiting for a blocked job to
+return. Stale completions and their resources are disposed on the worker;
+queued cancelled jobs are skipped. A running native callback or remote
+operation is not forcibly stopped, and subsequent work can wait for it.

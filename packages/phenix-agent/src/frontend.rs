@@ -11,6 +11,8 @@ use phenix_graph::{
 };
 use phenix_kernel::{CallbackError, host::Generation};
 
+pub mod worker;
+
 /// An immediate result of driving a turn. Waiting is not completion.
 /// A reactor can subscribe to the session's wake listener before polling.
 pub enum TurnPoll {
