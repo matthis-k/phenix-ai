@@ -160,3 +160,97 @@ fn harness_rejects_extension_that_widens_request_admission() {
     let error = result.err().expect("overlapping turns are unsupported");
     assert!(error.to_string().contains("one active request"));
 }
+
+#[test]
+fn worker_cancellation_retires_a_blocked_job_and_allows_next_turn() {
+    use phenix_agent::{frontend::worker::JobWorker, tools::Tool};
+    use std::{
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    let started = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let tool_started = started.clone();
+    let tool_gate = gate.clone();
+    let host = harness::compose(
+        |_| MockModel {
+            tool_by_prompt: [("block".into(), "blocking".into())].into(),
+            ..Default::default()
+        },
+        Environment::new().with_tool(Tool::new("blocking", move |text: String| {
+            tool_started.store(true, Ordering::Release);
+            let (lock, signal) = &*tool_gate;
+            let released = lock.lock().unwrap();
+            let (released, _) = signal
+                .wait_timeout_while(released, Duration::from_secs(5), |value| !*value)
+                .unwrap();
+            if !*released {
+                return Err("test gate timed out".into());
+            }
+            Ok(text)
+        })),
+        BTreeMap::new(),
+        Composition::default(),
+    )
+    .unwrap();
+    let generation = host.active().unwrap();
+    let mut worker = JobWorker::new().unwrap();
+    let mut turn = Turn::begin(&generation, "block".into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut cancelled = false;
+    for _ in 0..128 {
+        match turn.poll().unwrap() {
+            TurnPoll::Job(job) => {
+                match worker
+                    .execute(job, || {
+                        started.load(Ordering::Acquire) || Instant::now() >= deadline
+                    })
+                    .unwrap()
+                {
+                    Some(completion) => turn.complete_job(completion).unwrap(),
+                    None => {
+                        turn.cancel().unwrap();
+                        cancelled = true;
+                        break;
+                    }
+                }
+            }
+            TurnPoll::Events(_) => {}
+            _ => panic!("unexpected blocked-turn state"),
+        }
+    }
+    // The running callback is still gated when the request is retired.
+    assert!(cancelled);
+    assert!(started.load(Ordering::Acquire));
+    assert!(Instant::now() < deadline);
+    assert!(!*gate.0.lock().unwrap());
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+
+    let mut next = Turn::begin(&generation, "block".into()).unwrap();
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for _ in 0..128 {
+        match next.poll().unwrap() {
+            TurnPoll::Job(job) => next
+                .complete_job(
+                    worker
+                        .execute(job, || Instant::now() >= deadline)
+                        .unwrap()
+                        .expect("next job should complete"),
+                )
+                .unwrap(),
+            TurnPoll::Events(batch) => events.extend(batch),
+            TurnPoll::Complete => {
+                assert_eq!(events.last(), Some(&AgentEvent::Completed));
+                return;
+            }
+            _ => panic!("unexpected recovered-turn state"),
+        }
+    }
+    panic!("recovered turn did not settle");
+}
