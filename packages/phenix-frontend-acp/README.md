@@ -68,3 +68,5 @@ queued cancelled jobs are skipped. A running native callback or remote
 operation is not forcibly stopped, and subsequent work can wait for it.
 
 The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.
+
+OpenRouter uses `acp-openrouter` with the same launcher argument shape and an explicitly selected OpenRouter credential. See the native launcher README for protocol limits.

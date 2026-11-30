@@ -11,7 +11,7 @@ use phenix_agent::{
 mod credentials;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
-use phenix_provider_openai::Limits;
+use phenix_provider_openai::{ChatEndpoint, Limits};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter> local <database|:memory:> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter> local <private-directory> <model> <credential-source> [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -179,7 +179,8 @@ fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + 
     })
 }
 
-fn openai_host(
+fn chat_host(
+    endpoint: ChatEndpoint,
     conversation: &Conversation,
     model: &str,
     credential_source: &str,
@@ -191,7 +192,8 @@ fn openai_host(
     let codecs = files.codecs()?;
     harness::try_compose(
         |context| {
-            phenix_provider_openai::provider(
+            phenix_provider_openai::chat_provider(
+                endpoint,
                 model.to_owned(),
                 conversation.context(context.clone()),
                 credentials,
@@ -278,7 +280,8 @@ fn session_history(
 }
 
 #[cfg(unix)]
-fn run_acp_openai(
+fn run_acp_chat(
+    endpoint: ChatEndpoint,
     root: &Path,
     model: &str,
     credential_source: &str,
@@ -291,7 +294,8 @@ fn run_acp_openai(
     credentials::source(credential_source)?;
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
-        let host = openai_host(
+        let host = chat_host(
+            endpoint,
             &conversation,
             model,
             credential_source,
@@ -306,7 +310,8 @@ fn run_acp_openai(
 }
 
 #[cfg(not(unix))]
-fn run_acp_openai(
+fn run_acp_chat(
+    _: ChatEndpoint,
     _: &Path,
     _: &str,
     _: &str,
@@ -344,10 +349,15 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         credential_source,
         grants @ ..,
     ] = args
-        && frontend == "acp-openai"
+        && matches!(frontend.as_str(), "acp-openai" | "acp-openrouter")
         && profile == "local"
     {
-        return run_acp_openai(
+        return run_acp_chat(
+            if frontend == "acp-openrouter" {
+                ChatEndpoint::OPENROUTER
+            } else {
+                ChatEndpoint::OPENAI
+            },
             Path::new(root),
             model,
             credential_source,
@@ -361,7 +371,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             (backend, profile, path)
         }
         [backend, profile, path, model, _, ..]
-            if backend == "openai" && profile == "local" && !model.trim().is_empty() =>
+            if matches!(backend.as_str(), "openai" | "openrouter")
+                && profile == "local"
+                && !model.trim().is_empty() =>
         {
             (backend, profile, path)
         }
@@ -391,7 +403,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             composition,
         )?
     } else {
-        openai_host(
+        chat_host(
+            if backend == "openrouter" {
+                ChatEndpoint::OPENROUTER
+            } else {
+                ChatEndpoint::OPENAI
+            },
             &conversation,
             &args[3],
             &args[4],

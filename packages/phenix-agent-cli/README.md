@@ -47,3 +47,21 @@ interactive stdin so it does not echo typed secrets. Do not put keys in
 command-line arguments. Remove a stored key with
 `phenix-agent credential clear <source>`. Neither command accepts env sources.
 No fallback, automatic login or OAuth provider flow is implied.
+
+### OpenRouter
+
+Both launchers also support an explicitly selected OpenRouter Chat Completions
+model and its own credential source:
+
+```sh
+phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY
+phenix-agent acp-openrouter local /private/session-root PROVIDER/MODEL env:OPENROUTER_API_KEY
+```
+
+The same bounded sequential text/tool SSE adapter is reused, with a fixed
+OpenRouter HTTPS endpoint and distinct provider identity. Select a compatible
+model; reasoning-state replay, parallel tool calls and alternate protocols
+are not supported by this adapter. Use a separate session root when switching
+provider configuration. Endpoint and request format reference:
+https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request
+Live provider calls have not been exercised in CI.

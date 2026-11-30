@@ -23,6 +23,46 @@ mod roundtrip;
 
 const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 
+/// Host-selected Chat Completions endpoint with its own provider identity.
+/// Static plugin declarations, not URLs supplied by models or ACP clients.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatEndpoint {
+    provider: &'static str,
+    endpoint: &'static str,
+}
+
+impl ChatEndpoint {
+    pub const OPENAI: Self = Self {
+        provider: "openai",
+        endpoint: ENDPOINT,
+    };
+    pub const OPENROUTER: Self = Self {
+        provider: "openrouter",
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+    };
+
+    pub fn provider_id(self) -> &'static str {
+        self.provider
+    }
+
+    /// Define a trusted plugin's own HTTPS endpoint. The host must separately
+    /// select its credentials; the adapter never redirects or discovers URLs.
+    pub fn new(provider: &'static str, endpoint: &'static str) -> Result<Self, Failure> {
+        if provider.is_empty()
+            || !provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !endpoint.starts_with("https://")
+            || endpoint[8..].is_empty()
+            || endpoint.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            || endpoint.contains(['@', '#', '?'])
+        {
+            return Err(fail("invalid trusted Chat Completions endpoint"));
+        }
+        Ok(Self { provider, endpoint })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub request_bytes: usize,
@@ -51,6 +91,19 @@ pub fn provider(
     codecs: Codecs,
     limits: Limits,
 ) -> Result<Model, Failure> {
+    chat_provider(ChatEndpoint::OPENAI, model, context, credentials, codecs, limits)
+}
+
+/// Reuse the protocol adapter without identifying every provider as OpenAI.
+/// Only models compatible with this sequential text/tool SSE dialect qualify.
+pub fn chat_provider(
+    endpoint: ChatEndpoint,
+    model: impl Into<String>,
+    context: impl Into<ContextSource>,
+    credentials: Arc<dyn SecretSource>,
+    codecs: Codecs,
+    limits: Limits,
+) -> Result<Model, Failure> {
     let model = model.into();
     if model.trim().is_empty()
         || limits.request_bytes == 0
@@ -61,15 +114,15 @@ pub fn provider(
         return Err(fail("invalid OpenAI model configuration"));
     }
     Ok(Model::new(
-        "openai-model",
-        ModelProfile::new("openai", model)
+        format!("{}-model", endpoint.provider),
+        ModelProfile::new(endpoint.provider, model)
             .capability("text")
             .capability("streaming")
             .capability("tools")
             .capability("usage"),
         context,
         move || Backend {
-            endpoint: ENDPOINT.into(),
+            endpoint: endpoint.endpoint.into(),
             credentials: credentials.clone(),
             limits,
             codecs: codecs.clone(),
@@ -154,6 +207,17 @@ mod tests {
     use super::*;
     use phenix_agent::conversation::TurnRecord;
     use serde_json::Value;
+
+    #[test]
+    fn endpoint_declarations_are_distinct_and_https_only() {
+        assert_eq!(ChatEndpoint::OPENAI.provider_id(), "openai");
+        assert_eq!(ChatEndpoint::OPENROUTER.provider_id(), "openrouter");
+        assert_ne!(ChatEndpoint::OPENAI.endpoint, ChatEndpoint::OPENROUTER.endpoint);
+        assert!(ChatEndpoint::new("custom", "https://example.org/v1/chat/completions").is_ok());
+        for invalid in ["http://example.org", "https://", "https://user@example.org", "https://example.org?key=secret"] {
+            assert!(ChatEndpoint::new("custom", invalid).is_err());
+        }
+    }
 
     #[test]
     fn request_replays_text_history_and_rejects_oversized_input() {
