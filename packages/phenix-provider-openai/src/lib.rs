@@ -41,6 +41,15 @@ impl ChatEndpoint {
         endpoint: "https://openrouter.ai/api/v1/chat/completions",
     };
 
+    pub const OPENCODE_ZEN: Self = Self {
+        provider: "opencode-zen",
+        endpoint: "https://opencode.ai/inference/openai/v1/chat/completions",
+    };
+    pub const OPENCODE_GO: Self = Self {
+        provider: "opencode-go",
+        endpoint: "https://opencode.ai/inference/go/openai/v1/chat/completions",
+    };
+
     pub fn provider_id(self) -> &'static str {
         self.provider
     }
@@ -223,6 +232,12 @@ mod tests {
     fn endpoint_declarations_are_distinct_and_https_only() {
         assert_eq!(ChatEndpoint::OPENAI.provider_id(), "openai");
         assert_eq!(ChatEndpoint::OPENROUTER.provider_id(), "openrouter");
+        assert_eq!(ChatEndpoint::OPENCODE_ZEN.provider_id(), "opencode-zen");
+        assert_eq!(ChatEndpoint::OPENCODE_GO.provider_id(), "opencode-go");
+        assert_ne!(
+            ChatEndpoint::OPENCODE_GO.endpoint,
+            ChatEndpoint::OPENCODE_ZEN.endpoint
+        );
         assert_ne!(
             ChatEndpoint::OPENAI.endpoint,
             ChatEndpoint::OPENROUTER.endpoint

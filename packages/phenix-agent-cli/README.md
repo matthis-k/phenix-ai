@@ -117,3 +117,23 @@ before reaping. A daemonized descendant may escape; commands must not daemonize.
 ACP cancellation retires the activation and signals the command runner to stop.
 The direct child and its process group are terminated on observed cancellation;
 this remains cooperative, not arbitrary native callback preemption.
+
+### OpenCode Console (Zen) and Go
+
+The launcher also accepts `opencode-zen` and `opencode-go`, or their
+`acp-`-prefixed forms. Each is an explicit endpoint and provider identity,
+with independently selected credentials. The Go endpoint is separate to avoid
+silently routing subscription requests to the balance-billed Console endpoint.
+
+```sh
+phenix-agent opencode-go local :memory: glm-5.3 env:OPENCODE_GO_API_KEY
+phenix-agent acp-opencode-zen local /private/session-root kimi-k3 env:OPENCODE_API_KEY
+```
+
+These commands use the current Console inference URLs, not the older Zen
+URLs. The environment variable names above are launcher choices, not implicit
+credential lookup. Select models compatible with the shared sequential Chat
+Completions tool and SSE format. No support for Responses or Messages native
+protocols is implied. Live calls and billing-source behavior need verification.
+See https://opencode.ai/docs/console/api/inference/ and
+https://opencode.ai/docs/console/go/ for current API details.

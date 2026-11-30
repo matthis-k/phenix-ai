@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter|opencode-zen|opencode-go> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter|acp-opencode-zen|acp-opencode-go> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -509,6 +509,19 @@ fn run_acp_chat(
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
 
+// The launcher's explicit host policy maps a name to a trusted declaration.
+// The provider adapter itself does not need to know these CLI names.
+fn chat_endpoint(name: &str) -> Option<ChatEndpoint> {
+    [
+        ChatEndpoint::OPENAI,
+        ChatEndpoint::OPENROUTER,
+        ChatEndpoint::OPENCODE_ZEN,
+        ChatEndpoint::OPENCODE_GO,
+    ]
+    .into_iter()
+    .find(|endpoint| endpoint.provider_id() == name)
+}
+
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     if let [command, action, slot] = args
         && command == "credential"
@@ -538,15 +551,11 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         credential_source,
         grants @ ..,
     ] = args
-        && matches!(frontend.as_str(), "acp-openai" | "acp-openrouter")
+        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(chat_endpoint)
         && profile == "local"
     {
         return run_acp_chat(
-            if frontend == "acp-openrouter" {
-                ChatEndpoint::OPENROUTER
-            } else {
-                ChatEndpoint::OPENAI
-            },
+            endpoint,
             Path::new(root),
             model,
             credential_source,
@@ -560,7 +569,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             (backend, profile, path)
         }
         [backend, profile, path, model, _, ..]
-            if matches!(backend.as_str(), "openai" | "openrouter")
+            if chat_endpoint(backend).is_some()
                 && profile == "local"
                 && !model.trim().is_empty() =>
         {
@@ -593,11 +602,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         )?
     } else {
         chat_host(
-            if backend == "openrouter" {
-                ChatEndpoint::OPENROUTER
-            } else {
-                ChatEndpoint::OPENAI
-            },
+            chat_endpoint(backend).ok_or_else(|| io::Error::other(USAGE))?,
             &conversation,
             &args[3],
             &args[4],
