@@ -4,7 +4,7 @@
 
 use crate::{AgentEvent, EVENTS, PROMPT};
 use phenix_graph::{
-    CaptureHandle, InputKey, OutputKey,
+    CaptureHandle, IngressHandle, InputKey, OutputKey,
     connection::Packet,
     process::{ActivationJob, CompletedStep},
     runtime::{RequestId, RequestStatus},
@@ -38,6 +38,16 @@ impl<'a> Turn<'a> {
         let ingress = generation
             .compiled()
             .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))?;
+        Self::begin_with(generation, &ingress, prompt)
+    }
+
+    /// Admit through an independently selected frontend's typed ingress.
+    /// The same model-event capture and request ownership rules apply.
+    pub fn begin_with<T: Send + Sync + 'static>(
+        generation: &'a Generation,
+        ingress: &IngressHandle<T>,
+        input: T,
+    ) -> Result<Self, CallbackError> {
         let capture = generation
             .compiled()
             .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))?;
@@ -51,7 +61,7 @@ impl<'a> Turn<'a> {
             released: false,
         };
         let result = generation.with_session(|session| -> Result<(), CallbackError> {
-            session.inject_bound_request(request, &ingress, prompt)?;
+            session.inject_bound_request(request, ingress, input)?;
             session.close_request(request)?;
             Ok(())
         });

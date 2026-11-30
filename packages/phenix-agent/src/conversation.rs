@@ -3,16 +3,17 @@
 //! credentials, implicit filesystem path, or process-global session identity.
 
 use crate::{
-    AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall,
+    AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, ModelInput, ToolCall, ToolResult,
     ToolOutcome, ToolValue, feedback_contract,
     frontend::{Turn, TurnPoll},
     harness::Extension,
     model::context::{ContextSource, ModelContext},
 };
-use phenix_graph::process::CompletedStep;
+use phenix_graph::process::{ActivationJob, CompletedStep};
 use phenix_graph::{
-    ContractValue, Failure, OutputKey,
+    CaptureHandle, ContractValue, Failure, IngressHandle, InputKey, OutputKey,
     compose::{NetworkPatch, PatchBuilder, PatchComponent},
+    connection::Packet,
 };
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
 use phenix_plugin::{PluginInstance, Registrar};
@@ -203,6 +204,21 @@ impl Conversation {
         generation: &'a Generation,
         prompt: String,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
+        let ingress = generation
+            .compiled()
+            .bind_ingress(crate::PROMPT, InputKey::<String>::new(crate::PROMPT))?;
+        self.begin_with(generation, &ingress, prompt.clone(), prompt)
+    }
+
+    /// Use the selected frontend's ordinary ingress. The trusted host
+    /// supplies the canonical text recorded for that exact submitted input.
+    pub fn begin_with<'a, T: Send + Sync + 'static>(
+        &'a self,
+        generation: &'a Generation,
+        ingress: &IngressHandle<T>,
+        input: T,
+        prompt: String,
+    ) -> Result<ConversationTurn<'a>, CallbackError> {
         let index = self.load()?.len();
         if index >= self.max_turns || prompt.len() > self.max_turn_bytes {
             return Err(std::io::Error::other("conversation capacity exhausted").into());
@@ -210,7 +226,7 @@ impl Conversation {
         let capture = generation
             .compiled()
             .bind_capture(CAPTURE, OutputKey::<ModelInput>::new(CAPTURE))?;
-        let mut turn = Turn::begin(generation, prompt.clone())?;
+        let mut turn = Turn::begin_with(generation, ingress, input)?;
         turn.observe(capture);
         Ok(ConversationTurn {
             turn,
@@ -241,31 +257,43 @@ impl Conversation {
             let mut remaining = budget;
             loop {
                 match turn.poll()? {
-                    TurnPoll::Events(events) => {
+                    ConversationPoll::Events(events) => {
                         for event in events {
                             emit(&event);
                         }
                     }
-                    TurnPoll::Job(job) => {
+                    ConversationPoll::Job(job) => {
                         if remaining == 0 {
                             return Err(std::io::Error::other("turn step budget exhausted").into());
                         }
                         remaining -= 1;
                         turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                     }
-                    TurnPoll::Waiting => {
+                    ConversationPoll::Waiting => {
                         return Err(std::io::Error::other(
                             "turn requires an external wake or worker",
                         )
                         .into());
                     }
-                    TurnPoll::Complete => return Ok(()),
-                    TurnPoll::Observation { .. } => unreachable!("internal feedback capture"),
+                    ConversationPoll::Complete => return Ok(()),
+                    ConversationPoll::ToolFinished(_) => {}
+                    ConversationPoll::Observation { .. } => unreachable!("no extra capture"),
                 }
             }
         })();
         result.map_err(|error| turn.turn.cleanup_error(error))
     }
+}
+
+/// Durable frontend poll. A model completion event is provisional; only
+/// Complete proves native settlement and successful persistence.
+pub enum ConversationPoll {
+    Events(Vec<AgentEvent>),
+    ToolFinished(ToolResult),
+    Observation { index: usize, packet: Packet },
+    Job(ActivationJob),
+    Waiting,
+    Complete,
 }
 
 /// Incremental persistence adapter. Native Turn remains the sole owner of
@@ -315,9 +343,15 @@ impl ConversationTurn<'_> {
         Ok(())
     }
 
-    /// Poll the native driver, retaining its internal feedback capture.
+    /// Register a frontend-owned observation before driving the turn.
+    /// Indices exclude the private persistence capture.
+    pub fn observe(&mut self, capture: CaptureHandle) {
+        self.turn.observe(capture);
+    }
+
+    /// Poll the native driver, exposing correlated feedback and selected captures.
     /// On failure cancel or drop this turn; it cannot be resumed.
-    pub fn poll(&mut self) -> Result<TurnPoll, CallbackError> {
+    pub fn poll(&mut self) -> Result<ConversationPoll, CallbackError> {
         if self.record.is_none() {
             return Err(std::io::Error::other("conversation turn is closed").into());
         }
@@ -328,63 +362,69 @@ impl ConversationTurn<'_> {
         result
     }
 
-    fn poll_inner(&mut self) -> Result<TurnPoll, CallbackError> {
-        loop {
-            match self.turn.poll()? {
-                TurnPoll::Events(events) => {
-                    for event in &events {
-                        self.record_event(event)?;
-                    }
-                    return Ok(TurnPoll::Events(events));
+    fn poll_inner(&mut self) -> Result<ConversationPoll, CallbackError> {
+        match self.turn.poll()? {
+            TurnPoll::Events(events) => {
+                for event in &events {
+                    self.record_event(event)?;
                 }
-                TurnPoll::Observation { packet, .. } => {
-                    let Some(ModelInput::ToolResult(result)) =
-                        packet.value().borrow::<ModelInput>()
-                    else {
-                        return Err(std::io::Error::other("expected correlated tool result").into());
-                    };
-                    let (output, failure) = match result.outcome() {
-                        ToolOutcome::Succeeded { output } => (output, None),
-                        ToolOutcome::Failed { output, reason } => (output, Some(reason)),
-                    };
-                    self.account(
-                        output
-                            .encode()
-                            .len()
-                            .saturating_add(failure.map_or(0, String::len)),
-                    )?;
-                    self.completed.push((
-                        result.invocation().call().clone(),
-                        output.clone(),
-                        failure.cloned(),
-                    ));
-                }
-                TurnPoll::Complete => {
-                    let mut record = self.record.take().expect("active conversation turn");
-                    if self.requested.len() != self.completed.len() {
-                        return Err(std::io::Error::other("incomplete conversation turn").into());
-                    }
-                    for ((position, call), (actual, output, failure)) in
-                        self.requested.drain(..).zip(self.completed.drain(..))
-                    {
-                        if call != actual {
-                            return Err(std::io::Error::other(
-                                "conversation tool feedback mismatch",
-                            )
-                            .into());
-                        }
-                        record.tools.push(ToolExchange {
-                            position,
-                            call,
-                            output,
-                            failure,
-                        });
-                    }
-                    self.conversation.append(self.index, &record)?;
-                    return Ok(TurnPoll::Complete);
-                }
-                other => return Ok(other),
+                Ok(ConversationPoll::Events(events))
             }
+            TurnPoll::Observation { index: 0, packet } => {
+                let Some(ModelInput::ToolResult(result)) =
+                    packet.value().borrow::<ModelInput>()
+                else {
+                    return Err(std::io::Error::other("expected correlated tool result").into());
+                };
+                let (output, failure) = match result.outcome() {
+                    ToolOutcome::Succeeded { output } => (output, None),
+                    ToolOutcome::Failed { output, reason } => (output, Some(reason)),
+                };
+                self.account(
+                    output
+                        .encode()
+                        .len()
+                        .saturating_add(failure.map_or(0, String::len)),
+                )?;
+                self.completed.push((
+                    result.invocation().call().clone(),
+                    output.clone(),
+                    failure.cloned(),
+                ));
+                Ok(ConversationPoll::ToolFinished(result.clone()))
+            }
+            TurnPoll::Observation { index, packet } => {
+                Ok(ConversationPoll::Observation {
+                    index: index - 1,
+                    packet,
+                })
+            }
+            TurnPoll::Complete => {
+                let mut record = self.record.take().expect("active conversation turn");
+                if self.requested.len() != self.completed.len() {
+                    return Err(std::io::Error::other("incomplete conversation turn").into());
+                }
+                for ((position, call), (actual, output, failure)) in
+                    self.requested.drain(..).zip(self.completed.drain(..))
+                {
+                    if call != actual {
+                        return Err(std::io::Error::other(
+                            "conversation tool feedback mismatch",
+                        )
+                        .into());
+                    }
+                    record.tools.push(ToolExchange {
+                        position,
+                        call,
+                        output,
+                        failure,
+                    });
+                }
+                self.conversation.append(self.index, &record)?;
+                Ok(ConversationPoll::Complete)
+            }
+            TurnPoll::Job(job) => Ok(ConversationPoll::Job(job)),
+            TurnPoll::Waiting => Ok(ConversationPoll::Waiting),
         }
     }
 

@@ -190,7 +190,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
 #[test]
 fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_turn() {
     use phenix_agent::{
-        frontend::TurnPoll,
+        conversation::ConversationPoll,
         model::fake::{FakeArguments, tool_roundtrip},
         tools::Tool,
     };
@@ -229,7 +229,7 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
         let generation = host.active().unwrap();
         let before = history.load().unwrap();
         let mut cancelled = history.begin(&generation, "cancel".into()).unwrap();
-        let TurnPoll::Job(job) = cancelled.poll().unwrap() else {
+        let ConversationPoll::Job(job) = cancelled.poll().unwrap() else {
             panic!("expected an owned job");
         };
         cancelled.cancel().unwrap();
@@ -239,16 +239,22 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
 
         let mut turn = history.begin(&generation, "ab".into()).unwrap();
         let mut settled = false;
+        let mut finished = 0;
         for _ in 0..256 {
             match turn.poll().unwrap() {
-                TurnPoll::Events(_) => assert_eq!(history.load().unwrap(), before),
-                TurnPoll::Job(job) => {
+                ConversationPoll::Events(_) => assert_eq!(history.load().unwrap(), before),
+                ConversationPoll::Job(job) => {
                     let completion =
                         std::thread::scope(|scope| scope.spawn(move || job.run()).join().unwrap());
                     assert!(turn.complete_job(completion).is_ok());
                     assert_eq!(history.load().unwrap(), before);
                 }
-                TurnPoll::Complete => {
+                ConversationPoll::ToolFinished(result) => {
+                    assert_eq!(result.invocation().call().environment, environment);
+                    assert_eq!(history.load().unwrap(), before);
+                    finished += 1;
+                }
+                ConversationPoll::Complete => {
                     settled = true;
                     break;
                 }
@@ -256,6 +262,7 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
             }
         }
         assert!(settled);
+        assert_eq!(finished, 1);
         let records = history.load().unwrap();
         assert_eq!(records.len(), before.len() + 1);
         let record = records.last().unwrap();
