@@ -894,12 +894,15 @@ impl ProcessHandoff {
         replacement.sequence = self.sequence;
         replacement
     }
-    pub fn admit(&mut self, context: ProcessContext) -> Result<(), (HandoffError, ProcessContext)> {
+    pub fn admit(
+        &mut self,
+        context: ProcessContext,
+    ) -> Result<(), (HandoffError, Box<ProcessContext>)> {
         if let Err(error) = self.require(HandoffState::Idle) {
-            return Err((error, context));
+            return Err((error, Box::new(context)));
         }
         let Some(activation) = self.activation.checked_add(1) else {
-            return Err((HandoffError::CounterExhausted, context));
+            return Err((HandoffError::CounterExhausted, Box::new(context)));
         };
         self.activation = activation;
         let cancellation = Cancellation(Arc::new(AtomicBool::new(false)));
@@ -1111,9 +1114,9 @@ impl ProcessHandoff {
     pub fn resume_input(
         &mut self,
         inputs: ProcessContext,
-    ) -> Result<(), (HandoffError, ProcessContext)> {
+    ) -> Result<(), (HandoffError, Box<ProcessContext>)> {
         if let Err(error) = self.require(HandoffState::WaitingInput) {
-            return Err((error, inputs));
+            return Err((error, Box::new(inputs)));
         }
         let context = self.context.as_mut().expect("waiting context");
         if inputs
@@ -1121,7 +1124,7 @@ impl ProcessHandoff {
             .keys()
             .any(|name| context.inputs.contains_key(name))
         {
-            return Err((HandoffError::InvalidState(self.state), inputs));
+            return Err((HandoffError::InvalidState(self.state), Box::new(inputs)));
         }
         context.inputs.extend(inputs.inputs);
         for name in inputs.request_closed {

@@ -2,10 +2,10 @@
 //! the graph owns the feedback cycle and dispatches tools.
 
 use crate::{AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, ModelInput, ToolCall, model_contract};
+use phenix_graph::process::Cancellation;
 use phenix_graph::{
     ComponentDef, Failure as GraphFailure, Process, ProcessContext, ProcessEmission, Step, Value,
 };
-use phenix_graph::process::Cancellation;
 use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{collections::BTreeSet, sync::Arc};
@@ -154,7 +154,9 @@ struct ModelProcess<B> {
 impl<B: ModelBackend> Process for ModelProcess<B> {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, GraphFailure> {
         if context.is_cancelled() {
-            return Err(GraphFailure::application_message("model activation cancelled"));
+            return Err(GraphFailure::application_message(
+                "model activation cancelled",
+            ));
         }
         if matches!(self.state, State::Idle) {
             let Some(value) = context.take("input") else {
