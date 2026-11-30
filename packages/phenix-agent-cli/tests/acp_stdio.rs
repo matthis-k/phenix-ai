@@ -14,8 +14,12 @@ struct Client {
 
 impl Client {
     fn new(profile: &str) -> Self {
+        Self::with_args(&["acp-fake", profile])
+    }
+
+    fn with_args(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-            .args(["acp-fake", profile])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -104,4 +108,57 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
             assert_eq!(output, format!("fake: {text}{text}"));
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn persistent_session_load_replays_after_process_restart() {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = std::env::temp_dir().join(format!("phenix-acp-replay-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let args = ["acp-fake", "local", root.to_str().unwrap()];
+    let initialize = |client: &mut Client| {
+        let (init, _) = client.request(
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        );
+        assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
+    };
+    let mut first = Client::with_args(&args);
+    initialize(&mut first);
+    let (new, _) = first.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let (answer, _) = first.request(
+        3,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
+    );
+    assert_eq!(answer["result"]["stopReason"], "end_turn");
+    drop(first);
+
+    let mut second = Client::with_args(&args);
+    initialize(&mut second);
+    let (loaded, notices) = second.request(
+        2,
+        "session/load",
+        json!({"sessionId": session, "cwd": "/", "mcpServers": []}),
+    );
+    assert!(loaded.get("result").is_some(), "{loaded}");
+    let text = notices
+        .iter()
+        .filter(|notice| notice["update"]["sessionUpdate"] == "agent_message_chunk")
+        .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
+        .collect::<String>();
+    assert_eq!(text, "fake: abab");
+    assert!(notices.iter().any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk"));
+    assert!(notices.iter().any(|notice| notice["update"]["sessionUpdate"] == "tool_call_update"));
+    let (next, _) = second.request(
+        3,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "cd"}]}),
+    );
+    assert_eq!(next["result"]["stopReason"], "end_turn");
+    drop(second);
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -15,10 +15,11 @@ use std::{
     error::Error,
     io::{self, BufRead, Write},
     path::Path,
+    fs::File,
     sync::Arc,
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>\n       phenix-agent acp-fake <local|advanced>\n       phenix-agent acp-openai local <private-directory> <model> <key-environment-variable>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent openai local <database|:memory:> <model> <key-environment-variable>\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-openai local <private-directory> <model> <key-environment-variable>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -45,14 +46,18 @@ fn fixture_tools() -> Environment {
     }))
 }
 
-fn run_acp(profile: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let advanced = match profile {
         "local" => false,
         "advanced" => true,
         _ => return Err(io::Error::other(USAGE).into()),
     };
-    phenix_frontend_acp::serve(move |_| {
-        let conversation = history(":memory:")?;
+    let _lock = root.map(lock_session_root).transpose()?;
+    phenix_frontend_acp::serve(root.is_some(), move |action, id, _| {
+        let conversation = match root {
+            Some(root) => session_history(root, action, id)?,
+            None => history(":memory:")?,
+        };
         let additional = if advanced {
             BTreeMap::from([("reference".into(), fixture_tools())])
         } else {
@@ -100,23 +105,69 @@ fn openai_host(
     )
 }
 
-/// Create a separate host-owned database directory for each session. On Unix,
-/// refuse a symlink or a directory readable/writable by group or others.
-/// The launcher must choose a trusted parent path.
+/// Exclusive launcher ownership prevents two ACP processes executing tools
+/// against the same history. The OS releases the lock on process exit.
 #[cfg(unix)]
-fn private_session_directory(root: &Path, sequence: u64) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+fn lock_session_root(root: &Path) -> io::Result<File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let metadata = std::fs::symlink_metadata(root)?;
     if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::other("session root must be a private directory"));
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_nanos();
-    let directory = root.join(format!("{}-{stamp}-{sequence}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    Ok(directory)
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(root.join(".owner"))?;
+    file.try_lock().map_err(io::Error::other)?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn lock_session_root(_: &Path) -> io::Result<File> {
+    Err(io::Error::other("private session storage requires Unix"))
+}
+
+#[cfg(unix)]
+fn session_history(
+    root: &Path,
+    action: phenix_frontend_acp::SessionAction,
+    id: &str,
+) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use phenix_frontend_acp::SessionAction;
+    if !id.starts_with("s-") || id.len() <= 2 || id.len() > 96
+        || !id[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return Err(io::Error::other("invalid session identity").into());
+    }
+    let directory = root.join(id);
+    if action == SessionAction::Create {
+        std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    }
+    let metadata = std::fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("session directory is not private").into());
+    }
+    let database = directory.join("conversation.sqlite");
+    if action == SessionAction::Load {
+        let metadata = std::fs::symlink_metadata(&database)?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("invalid session database").into());
+        }
+    }
+    history(database.to_str().ok_or_else(|| io::Error::other("non-UTF8 session path"))?)
+}
+
+#[cfg(not(unix))]
+fn session_history(
+    _: &Path,
+    _: phenix_frontend_acp::SessionAction,
+    _: &str,
+) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
+    Err(io::Error::other("private session storage requires Unix").into())
 }
 
 #[cfg(unix)]
@@ -125,27 +176,13 @@ fn run_acp_openai(
     model: &str,
     key_variable: &str,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::symlink_metadata(root)?;
-    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::other("session root must be a private directory").into());
-    }
+    let _lock = lock_session_root(root)?;
     if model.trim().is_empty() {
         return Err(io::Error::other("model must not be empty").into());
     }
-    // Validate the source name without reading or duplicating its secret.
     EnvironmentSecret::new(key_variable)?;
-    let mut sequence = 0_u64;
-    phenix_frontend_acp::serve(move |_| {
-        sequence = sequence
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("session limit"))?;
-        let directory = private_session_directory(root, sequence)?;
-        let database = directory.join("conversation.sqlite");
-        let database = database
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF8 session path"))?;
-        let conversation = history(database)?;
+    phenix_frontend_acp::serve(true, move |action, id, _| {
+        let conversation = session_history(root, action, id)?;
         let host = openai_host(
             &conversation,
             model,
@@ -168,7 +205,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     if let [frontend, profile] = args
         && frontend == "acp-fake"
     {
-        return run_acp(profile);
+        return run_acp(profile, None);
+    }
+    if let [frontend, profile, root] = args
+        && frontend == "acp-fake"
+    {
+        return run_acp(profile, Some(Path::new(root)));
     }
     if let [frontend, profile, root, model, key_variable] = args
         && frontend == "acp-openai"
@@ -254,7 +296,8 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::private_session_directory;
+    use super::{lock_session_root, session_history};
+    use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
@@ -265,15 +308,18 @@ mod tests {
             .mode(0o700)
             .create(&root)
             .unwrap();
-        let first = private_session_directory(&root, 1).unwrap();
-        let second = private_session_directory(&root, 2).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(
-            std::fs::metadata(first).unwrap().permissions().mode() & 0o077,
-            0
-        );
+        let lock = lock_session_root(&root).unwrap();
+        assert!(lock_session_root(&root).is_err());
+        assert!(session_history(&root, SessionAction::Load, "s-1").is_err());
+        assert!(session_history(&root, SessionAction::Create, "../escape").is_err());
+        session_history(&root, SessionAction::Create, "s-1").unwrap();
+        session_history(&root, SessionAction::Create, "s-2").unwrap();
+        assert!(session_history(&root, SessionAction::Create, "s-1").is_err());
+        assert!(session_history(&root, SessionAction::Load, "s-1").is_ok());
+        drop(lock);
+        assert!(lock_session_root(&root).is_ok());
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_session_directory(&root, 3).is_err());
+        assert!(lock_session_root(&root).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

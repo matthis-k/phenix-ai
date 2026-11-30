@@ -1,6 +1,7 @@
 //! Ordinary ACP frontend contribution and official SDK transport.
 use phenix_agent::{
     AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
+    ToolValue,
     conversation::{Conversation, ConversationPoll},
     harness::Extension,
     prompt_contract,
@@ -21,7 +22,7 @@ use acp::schema::v1::{
 use agent_client_protocol as acp;
 
 mod transport;
-pub use transport::serve;
+pub use transport::{SessionAction, serve};
 
 const OWNER: &str = "phenix.frontend.acp";
 const INPUT: &str = "acp-sdk-prompt";
@@ -116,6 +117,47 @@ impl Session {
         }
     }
 
+    /// Replay committed history without executing a graph or reading a provider.
+    /// Chunk boundaries may differ from live streaming; tool order is retained.
+    fn replay(
+        &self,
+        session: &str,
+        mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
+    ) -> acp::Result<()> {
+        let records = self.history.load().map_err(|_| internal("history load failed"))?;
+        for (index, record) in records.into_iter().enumerate() {
+            let mut projection = Projection::new(session.to_owned(), index as u64 + 1);
+            notify(projection.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                ContentBlock::Text(TextContent::new(record.prompt)),
+            ))))?;
+            let mut cursor = 0;
+            for exchange in record.tools {
+                let position = exchange.position as usize;
+                if position > cursor {
+                    let text = record.assistant[cursor..position].to_owned();
+                    if let Some(update) = projection.event(AgentEvent::Delta(text))? {
+                        notify(update)?;
+                    }
+                }
+                if let Some(update) = projection.event(AgentEvent::ToolRequested(exchange.call.clone()))? {
+                    notify(update)?;
+                }
+                notify(projection.finish_exchange(
+                    &exchange.call,
+                    &exchange.output,
+                    exchange.failure.as_deref(),
+                )?)?;
+                cursor = position;
+            }
+            if cursor < record.assistant.len() {
+                if let Some(update) = projection.event(AgentEvent::Delta(record.assistant[cursor..].to_owned()))? {
+                    notify(update)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn prompt(
         &mut self,
         request: PromptRequest,
@@ -131,7 +173,7 @@ impl Session {
             .turn_number
             .checked_add(1)
             .ok_or_else(|| internal("turn limit"))?;
-        let mut projection = Projection::new(session, self.turn_number);
+        let mut projection = Projection::live(session, self.turn_number);
         let generation = self
             .host
             .active()
@@ -194,6 +236,7 @@ struct Projection {
     turn: u64,
     sequence: u64,
     pending: Option<(String, ToolCall)>,
+    prefix: String,
 }
 
 impl Projection {
@@ -203,7 +246,14 @@ impl Projection {
             turn,
             sequence: 0,
             pending: None,
+            prefix: "history".into(),
         }
+    }
+
+    fn live(session: String, turn: u64) -> Self {
+        let mut projection = Self::new(session, turn);
+        projection.prefix = format!("live-{}", std::process::id());
+        projection
     }
 
     fn notification(&self, update: SessionUpdate) -> SessionNotification {
@@ -220,7 +270,7 @@ impl Projection {
                     return Err(internal("unpaired tool request"));
                 }
                 self.sequence += 1;
-                let id = format!("{}:{}", self.turn, self.sequence);
+                let id = format!("{}:{}:{}", self.prefix, self.turn, self.sequence);
                 let title = format!("{} ({})", call.name, call.environment);
                 self.pending = Some((id.clone(), call));
                 SessionUpdate::ToolCall(
@@ -235,22 +285,35 @@ impl Projection {
     }
 
     fn finished(&mut self, result: ToolResult) -> acp::Result<SessionNotification> {
+        let (output, failure) = match result.outcome() {
+            ToolOutcome::Succeeded { output } => (output, None),
+            ToolOutcome::Failed { output, reason } => (output, Some(reason.as_str())),
+        };
+        self.finish_exchange(result.invocation().call(), output, failure)
+    }
+
+    fn finish_exchange(
+        &mut self,
+        actual: &ToolCall,
+        output: &ToolValue,
+        failure: Option<&str>,
+    ) -> acp::Result<SessionNotification> {
         let (id, call) = self
             .pending
             .take()
             .ok_or_else(|| internal("unsolicited tool result"))?;
-        if &call != result.invocation().call() {
+        if &call != actual {
             return Err(internal("mismatched tool result"));
         }
-        let (status, text) = match result.outcome() {
-            ToolOutcome::Succeeded { output } => (
+        let (status, text) = match failure {
+            Some(reason) => (ToolCallStatus::Failed, reason.to_owned()),
+            None => (
                 ToolCallStatus::Completed,
                 output
                     .as_text()
                     .unwrap_or("Structured tool result")
                     .to_owned(),
             ),
-            ToolOutcome::Failed { reason, .. } => (ToolCallStatus::Failed, reason.clone()),
         };
         let fields =
             ToolCallUpdateFields::new()

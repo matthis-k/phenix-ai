@@ -4,7 +4,8 @@ use acp::schema::{
     ProtocolVersion,
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
-        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
+        LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
+        PromptRequest, PromptResponse,
     },
 };
 use acp::{Agent, Client, ConnectionTo, Responder};
@@ -29,6 +30,7 @@ type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 enum Command {
     Initialize(InitializeRequest, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
+    Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
     Prompt(
         PromptRequest,
         Responder<PromptResponse>,
@@ -42,6 +44,7 @@ impl Command {
         match self {
             Self::Initialize(_, reply) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
+            Self::Load(_, reply, _) => reply.respond_with_error(error),
             Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
         }
     }
@@ -115,18 +118,33 @@ fn stdio(closed: Arc<AtomicBool>) -> impl acp::ConnectTo<Agent> {
     acp::Lines::new(outgoing, receiver)
 }
 
-/// Stable v1 initialize/new/prompt/cancel over stdio. The caller supplies
-/// an explicitly authorized session factory. Cancellation is cooperative
-/// between native owned jobs; a running blocking job is not preempted.
-/// No session/load capability or remote client tool access is advertised.
+/// The launcher chooses whether a session may be reopened and maps the
+/// opaque ID to an explicitly granted conversation store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionAction {
+    Create,
+    Load,
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 96
+        && id.starts_with("s-")
+        && id[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        && id.len() > 2
+}
+
+/// Stable ACP v1; load is advertised only for a restorable session factory.
+/// Cancellation remains cooperative between native owned jobs.
 pub fn serve(
-    mut make_session: impl FnMut(&Path) -> Result<Session, CallbackError>,
+    restorable: bool,
+    mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
 ) -> Result<(), CallbackError> {
     let (tx, rx) = sync_channel(16);
     let pending: Pending = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
     let initialize = tx.clone();
     let new = tx.clone();
+    let load = tx.clone();
     let prompt = tx.clone();
     let admission = pending.clone();
     let cancellation = pending.clone();
@@ -143,6 +161,12 @@ pub fn serve(
         .on_receive_request(
             async move |request: NewSessionRequest, reply, _peer| {
                 submit(&new, Command::New(request, reply))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, reply, peer| {
+                submit(&load, Command::Load(request, reply, peer))
             },
             acp::on_receive_request!(),
         )
@@ -194,6 +218,10 @@ pub fn serve(
     let mut initialized = false;
     let mut sessions = BTreeMap::<String, Session>::new();
     let mut next = 0_u64;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
     while !closed.load(Ordering::Acquire) {
         let command = match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(command) => command,
@@ -205,7 +233,7 @@ pub fn serve(
                 let result = if request.protocol_version == ProtocolVersion::V1 {
                     initialized = true;
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new()))
+                        .agent_capabilities(AgentCapabilities::new().load_session(restorable)))
                 } else {
                     Err(invalid("unsupported ACP protocol version"))
                 };
@@ -223,15 +251,42 @@ pub fn serve(
                         "unsupported session configuration or session limit",
                     ))
                 } else {
-                    make_session(&request.cwd)
+                    next += 1;
+                    let id = format!("s-{}-{stamp}-{next}", std::process::id());
+                    make_session(SessionAction::Create, &id, &request.cwd)
                         .map_err(|_| internal("session creation failed"))
                         .map(|session| {
-                            next += 1;
-                            let id = format!("session-{next}");
                             sessions.insert(id.clone(), session);
                             NewSessionResponse::new(id)
                         })
                 };
+                let _ = reply.respond_with_result(result);
+            }
+            Command::Load(request, reply, peer) => {
+                let id = request.session_id.to_string();
+                let result = (|| -> acp::Result<LoadSessionResponse> {
+                    if !initialized || !restorable || !valid_id(&id) {
+                        return Err(invalid("session load unavailable"));
+                    }
+                    if !request.cwd.is_absolute()
+                        || !request.mcp_servers.is_empty()
+                        || !request.additional_directories.is_empty()
+                    {
+                        return Err(invalid("unsupported session configuration"));
+                    }
+                    if let Some(session) = sessions.get(&id) {
+                        session.replay(&id, |update| peer.send_notification(update))?;
+                    } else {
+                        if sessions.len() >= 32 {
+                            return Err(invalid("session limit"));
+                        }
+                        let session = make_session(SessionAction::Load, &id, &request.cwd)
+                            .map_err(|_| invalid("session unavailable"))?;
+                        session.replay(&id, |update| peer.send_notification(update))?;
+                        sessions.insert(id, session);
+                    }
+                    Ok(LoadSessionResponse::new())
+                })();
                 let _ = reply.respond_with_result(result);
             }
             Command::Prompt(request, reply, peer, flag) => {
