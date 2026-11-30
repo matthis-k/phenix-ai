@@ -114,4 +114,6 @@ contents; build scripts can execute arbitrary code with the user's permissions.
 The runner caps stdout and stderr at 64 KiB each and sets a 60-second deadline.
 Timeout/error kills the direct child and attempts to kill its process group
 before reaping. A daemonized descendant may escape; commands must not daemonize.
-ACP cancellation retires the turn but does not yet interrupt running commands.
+ACP cancellation retires the activation and signals the command runner to stop.
+The direct child and its process group are terminated on observed cancellation;
+this remains cooperative, not arbitrary native callback preemption.

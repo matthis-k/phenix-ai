@@ -63,6 +63,17 @@ impl Commands {
     }
 
     pub fn run(&self, alias: &str) -> Result<String, String> {
+        self.run_cancellable(alias, || false)
+    }
+
+    pub fn run_cancellable(
+        &self,
+        alias: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String, String> {
+        if cancelled() {
+            return Err("command cancelled".into());
+        }
         let argv = self.aliases.get(alias).ok_or("command alias not granted")?;
         let mut command = Command::new(&argv[0]);
         command
@@ -79,8 +90,8 @@ impl Commands {
             command.env("PATH", path);
         }
         let mut child = command.spawn().map_err(|e| e.to_string())?;
-        let result = self.collect(&mut child);
-        if result.is_err() {
+        let result = self.collect(&mut child, cancelled);
+        if result.is_err() && matches!(child.try_wait(), Ok(None)) {
             // Only signal while the direct child is still unreaped. Its
             // process group ID cannot have been recycled in that interval.
             if let Some(pid) = Pid::from_raw(child.id() as i32) {
@@ -92,7 +103,11 @@ impl Commands {
         result
     }
 
-    fn collect(&self, child: &mut Child) -> Result<String, String> {
+    fn collect(
+        &self,
+        child: &mut Child,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String, String> {
         let mut stdout = child.stdout.take().ok_or("missing stdout")?;
         let mut stderr = child.stderr.take().ok_or("missing stderr")?;
         for fd in [stdout.as_fd(), stderr.as_fd()] {
@@ -103,13 +118,16 @@ impl Commands {
         let mut out = Vec::new();
         let mut err = Vec::new();
         loop {
+            if cancelled() {
+                return Err("command cancelled".into());
+            }
             drain(&mut stdout, &mut out)?;
             drain(&mut stderr, &mut err)?;
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 // The direct child has exited; do not wait indefinitely for
                 // a descendant holding a pipe or signal a reaped PID.
-                let _ = drain(&mut stdout, &mut out);
-                let _ = drain(&mut stderr, &mut err);
+                drain(&mut stdout, &mut out)?;
+                drain(&mut stderr, &mut err)?;
                 return Ok(format!(
                     "exit: {}\nstdout:\n{}\nstderr:\n{}",
                     status,
@@ -148,9 +166,13 @@ fn drain(reader: &mut impl Read, output: &mut Vec<u8>) -> Result<(), String> {
 }
 
 pub fn run_tool() -> Tool {
-    Tool::with_resource(RUN, COMMANDS, |commands: &Commands, alias: String| {
-        commands.run(&alias)
-    })
+    Tool::with_resource_context(
+        RUN,
+        COMMANDS,
+        |commands: &Commands, context, alias: String| {
+            commands.run_cancellable(&alias, || context.is_cancelled())
+        },
+    )
     .description("Run a host-approved fixed command alias without model-supplied arguments")
 }
 
@@ -192,5 +214,12 @@ mod tests {
         assert!(commands.run("list").unwrap().contains("slow_fixture"));
         assert!(commands.run("missing").is_err());
         assert_eq!(commands.run("slow").unwrap_err(), "command timed out");
+        let began = Instant::now();
+        assert_eq!(
+            commands
+                .run_cancellable("slow", || began.elapsed() >= Duration::from_millis(100))
+                .unwrap_err(),
+            "command cancelled"
+        );
     }
 }
