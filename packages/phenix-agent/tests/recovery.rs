@@ -2,7 +2,7 @@
 use phenix_agent::{
     AgentEvent, ModelInput, ToolCall, ToolOutcome,
     conversation::{Conversation, ConversationCodec, ConversationPoll},
-    frontend::worker::JobWorker,
+    frontend::{TurnLimitExceeded, worker::JobWorker},
     harness::{self, Composition, Environment},
     mock::MockModel,
     model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, context::ModelContext},
@@ -612,15 +612,10 @@ fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
     let error = history
         .run_turn(&host.active().unwrap(), "run".into(), limits, |_| {})
         .unwrap_err();
-    let mut cause: &(dyn std::error::Error + 'static) = error.as_ref();
-    while cause
-        .downcast_ref::<phenix_agent::frontend::TurnLimitExceeded>()
-        .is_none()
-    {
-        cause = cause
-            .source()
-            .expect("tool limit must retain its typed cause");
-    }
+    assert_eq!(
+        TurnLimitExceeded::from_error(error.as_ref()),
+        Some(&TurnLimitExceeded::ToolCalls)
+    );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     let attempt = &history.recoveries().unwrap()[0].attempt;
     assert_eq!(attempt.tools.len(), 1);

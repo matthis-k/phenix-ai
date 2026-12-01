@@ -33,6 +33,16 @@ pub enum TurnLimitExceeded {
     JobsWithoutProgress,
     TotalJobs,
 }
+impl TurnLimitExceeded {
+    /// Recover the primary limit across driver and graph failure boundaries.
+    /// Inspect only these known wrappers so unrelated plugin errors stay opaque.
+    pub fn from_error<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
+        while error.is::<super::TurnFailure>() || error.is::<phenix_graph::Failure>() {
+            error = error.source()?;
+        }
+        error.downcast_ref()
+    }
+}
 impl std::fmt::Display for TurnLimitExceeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {

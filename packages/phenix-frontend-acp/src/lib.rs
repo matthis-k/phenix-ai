@@ -221,12 +221,12 @@ impl Session {
                 turn.cancel().map_err(|_| internal("cancel failed"))?;
                 return Ok(PromptResponse::new(StopReason::Cancelled));
             }
-            match turn
-                .poll()
-                .map_err(|error| match error.downcast_ref::<TurnLimitExceeded>() {
+            match turn.poll().map_err(|error| {
+                match TurnLimitExceeded::from_error(error.as_ref()) {
                     Some(limit) => internal(&limit.to_string()),
                     None => internal("agent turn failed"),
-                })? {
+                }
+            })? {
                 ConversationPoll::Events(events) => {
                     for event in events {
                         if let Some(update) = projection.event(event)? {

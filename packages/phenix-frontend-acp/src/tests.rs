@@ -266,7 +266,11 @@ impl phenix_agent::model::ModelBackend for Fragmented {
     }
 }
 
-fn streaming(model: Fragmented, observe: bool, limits: TurnLimits) -> Session {
+fn streaming(
+    model: impl phenix_agent::model::ModelBackend + Clone + Sync,
+    observe: bool,
+    limits: TurnLimits,
+) -> Session {
     use phenix_agent::{
         diagnostics::Diagnostics,
         model::{Model, ModelProfile},
@@ -406,5 +410,50 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
             .unwrap_err();
         assert!(format!("{failure:?}").contains(&cause.to_string()));
         assert!(session.history.load().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
+    #[derive(Clone)]
+    struct FailingModel(phenix_graph::Failure);
+    impl phenix_agent::model::ModelBackend for FailingModel {
+        fn respond(
+            &mut self,
+            _: phenix_agent::ModelInput,
+            _: &phenix_agent::model::ModelProfile,
+            _: &phenix_agent::model::context::ModelContext,
+            _: Option<phenix_graph::process::Cancellation>,
+        ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
+            Err(self.0.clone())
+        }
+    }
+
+    for (failure, expected) in [
+        (
+            phenix_graph::Failure::external("private context", TurnLimitExceeded::ToolCalls),
+            "turn tool call limit exceeded",
+        ),
+        (
+            phenix_graph::Failure::external(
+                "private context",
+                std::io::Error::other("private provider detail"),
+            ),
+            "agent turn failed",
+        ),
+    ] {
+        let mut session = streaming(FailingModel(failure), false, TurnLimits::default());
+        let error = session
+            .prompt(
+                prompt(),
+                &mut JobWorker::new().unwrap(),
+                || false,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.data.as_ref().and_then(|data| data.as_str()),
+            Some(expected)
+        );
     }
 }
