@@ -9,7 +9,10 @@ struct ContributionCatalog {
 }
 
 // Keep registry validation separate from graph resolution and plugin callbacks.
-fn collect_catalog(snapshots: &[PluginSnapshot]) -> Result<ContributionCatalog, ResolutionError> {
+fn collect_catalog(
+    snapshots: &[PluginSnapshot],
+    active: Option<&BTreeSet<Key>>,
+) -> Result<ContributionCatalog, ResolutionError> {
     let mut owners = BTreeSet::new();
     for snapshot in snapshots {
         if snapshot.name().len() > phenix_graph::MAX_IDENTIFIER_BYTES {
@@ -62,6 +65,19 @@ fn collect_catalog(snapshots: &[PluginSnapshot]) -> Result<ContributionCatalog, 
             collect!(ContractRequirement, requirements);
             collect!(RegisteredContribution, pending);
         }
+    }
+    if let Some(active) = active {
+        for key in active {
+            if !pending.contains_key(key) {
+                return Err(ConfigurationError::UnknownContribution {
+                    contribution: key.clone(),
+                }
+                .into());
+            }
+        }
+        pending.retain(|key, _| active.contains(key));
+        offers.retain(|_, offer| active.contains(&offer.producer));
+        requirements.retain(|_, requirement| active.contains(&requirement.consumer));
     }
     let mut identities = BTreeMap::new();
     for (key, definition) in &definitions {
@@ -341,7 +357,7 @@ impl Kernel {
         let host_lease = options.execution.lease.take();
         let preparation_lease: Arc<dyn Send + Sync> =
             Arc::new((host_lease.clone(), snapshots.clone()));
-        let catalog = collect_catalog(&snapshots)?;
+        let catalog = collect_catalog(&snapshots, options.enabled_contributions.as_ref())?;
         let ResolvedImports {
             imports,
             dependencies,

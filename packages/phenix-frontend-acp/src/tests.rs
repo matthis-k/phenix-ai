@@ -1,7 +1,7 @@
 use super::*;
 use phenix_agent::{
     ToolInvocation,
-    conversation::{self, TurnCodec},
+    conversation::ConversationCodec,
     harness::{self, Composition, Environment},
     mock::MockModel,
     tool_contract,
@@ -54,7 +54,9 @@ fn session(started: Sender<()>) -> Session {
     let registry = Registry::new();
     registry.mount_memory("history").unwrap();
     let address = Address::parse("store://history/turns").unwrap();
-    registry.register(&address, TurnCodec.schema()).unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
     let history = Conversation::new(
         registry.session([Grant::new(
             Scope::Dataset(address.clone()),
@@ -92,7 +94,7 @@ fn session(started: Sender<()>) -> Session {
         ),
         BTreeMap::new(),
         Composition {
-            extensions: vec![conversation::extension(), extension()],
+            extensions: vec![history.extension(), extension()],
             ..Default::default()
         },
     )
@@ -166,7 +168,7 @@ fn native_conversation_waits_for_the_same_external_tool() {
 }
 
 #[test]
-fn waiting_turn_cancels_rejects_stale_wake_and_can_restart() {
+fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() {
     let (started, waiting) = channel();
     let mut session = session(started);
     let generation = session.host.active().unwrap();
@@ -193,6 +195,28 @@ fn waiting_turn_cancels_rejects_stale_wake_and_can_restart() {
     assert_eq!(response.unwrap().stop_reason, StopReason::Cancelled);
     assert!(session.history.load().unwrap().is_empty());
     assert!(!stale_wake.wake());
+    assert!(
+        session
+            .prompt(prompt(), &mut worker, || false, |_| Ok(()))
+            .is_err()
+    );
+    let recovery = session.history.recoveries().unwrap().remove(0);
+    assert!(recovery.attempt.tools[0].outcome.is_none());
+    let mut replay = Vec::new();
+    session
+        .replay("test", |notice| {
+            replay.push(format!("{notice:?}"));
+            Ok(())
+        })
+        .unwrap();
+    assert!(replay.iter().any(|notice| notice.contains("UNKNOWN")));
+    session
+        .history
+        .acknowledge(
+            &recovery,
+            "Fixture has no external effects; permit a new turn.".into(),
+        )
+        .unwrap();
     let wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();

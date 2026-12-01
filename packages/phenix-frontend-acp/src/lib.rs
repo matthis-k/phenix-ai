@@ -161,6 +161,18 @@ impl Session {
                 notify(update)?;
             }
         }
+        for recovery in self
+            .history
+            .recoveries()
+            .map_err(|_| internal("recovery load failed"))?
+        {
+            notify(SessionNotification::new(
+                session.to_owned(),
+                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                    TextContent::new(recovery.summary()),
+                ))),
+            ))?;
+        }
         Ok(())
     }
 
@@ -173,6 +185,9 @@ impl Session {
     ) -> acp::Result<PromptResponse> {
         let session = request.session_id.to_string();
         let input = decode(request)?;
+        self.history
+            .require_recovered()
+            .map_err(|error| invalid(&error.to_string()))?;
         if cancelled() {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }

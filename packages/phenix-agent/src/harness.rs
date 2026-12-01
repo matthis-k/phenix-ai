@@ -12,7 +12,9 @@ use crate::{
     tools::{SelectedTool, Tool, select_tools, tool_port},
 };
 use phenix_graph::{ValidatedResourceSet, compose::Footprint, runtime::RequestFailurePolicy};
-use phenix_kernel::{BuildOptions, CallbackError, Key, OfferedComponent, host::KernelHost};
+use phenix_kernel::{
+    BuildOptions, CallbackError, Key, OfferedComponent, contribution_keys, host::KernelHost,
+};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,9 +53,9 @@ impl Environment {
     }
 
     /// Select ordinary named tool offers from an independent plugin.
-    /// Preserve the original owner and placement; only selected components
-    /// get write/resource grants. Other graph contributions need their own
-    /// explicit policy and are not silently authorized.
+    /// Preserve the original owner and placement. Activate and grant only
+    /// selected offer producers. Required helper contributions need explicit
+    /// host activation and grants through an extension policy.
     pub fn with_plugin(
         mut self,
         owner: impl Into<String>,
@@ -208,7 +210,10 @@ pub fn compose_selected(
         let key = catalog.register(&extension.owner, Ok)?;
         extension_stages.push((key, HostPlugin(extension.instance), extension.policy));
     }
-    let mut options = BuildOptions::default();
+    let mut options = BuildOptions {
+        enabled_contributions: Some([Key::new(LOOP_PLUGIN, "main")].into()),
+        ..Default::default()
+    };
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
     options.execution.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
@@ -275,6 +280,11 @@ pub fn compose_selected(
         for tool in selected.values() {
             let (producer, footprint) = tool.required_component();
             options
+                .enabled_contributions
+                .as_mut()
+                .unwrap()
+                .insert(producer.clone());
+            options
                 .composition
                 .entry(producer)
                 .or_default()
@@ -304,7 +314,15 @@ pub fn compose_selected(
     // is independent of the plugin's other roles or contribution types.
     let mut extension_policies = Vec::new();
     for (key, instance, policy) in extension_stages {
-        stages.push(host.plugins().prepare_load(&key, instance)?);
+        let stage = host.plugins().prepare_load(&key, instance)?;
+        options
+            .enabled_contributions
+            .as_mut()
+            .unwrap()
+            .extend(contribution_keys(
+                &stage.candidate().expect("loaded extension"),
+            ));
+        stages.push(stage);
         extension_policies.push(policy);
     }
     let snapshots = host.plugins().candidate_snapshots(&stages)?;
@@ -331,6 +349,11 @@ pub fn compose_selected(
         .find(|stage| stage.name() == model_offer.offer.owner)
         .ok_or_else(|| std::io::Error::other("selected model has no candidate stage"))?;
     let model_import = Key::new(LOOP_PLUGIN, "model");
+    options
+        .enabled_contributions
+        .as_mut()
+        .unwrap()
+        .insert(model_offer.producer.clone());
     options
         .imports
         .allow
@@ -364,6 +387,11 @@ pub fn compose_selected(
     stages.push(model_stage);
     if !tool_placements.is_empty() {
         options
+            .enabled_contributions
+            .as_mut()
+            .unwrap()
+            .insert(Key::new(ROUTES, "main"));
+        options
             .composition
             .entry(Key::new(ROUTES, "main"))
             .or_default()
@@ -384,6 +412,7 @@ pub fn compose_selected(
     // The model was constructed using these selections. An extension can
     // declare additional imports but cannot silently replace that view.
     let selected_imports = options.imports.selections.clone();
+    let selected_contributions = options.enabled_contributions.clone().unwrap();
     for policy in extension_policies {
         policy(&mut options, &model_offer)?;
     }
@@ -391,6 +420,15 @@ pub fn compose_selected(
     // not request-local. Extensions may not widen admission behind their back.
     if options.execution.max_requests.get() != 1 {
         return Err(std::io::Error::other("agent harness requires one active request").into());
+    }
+    if !options
+        .enabled_contributions
+        .as_ref()
+        .is_some_and(|active| selected_contributions.is_subset(active))
+    {
+        return Err(
+            std::io::Error::other("extension changed selected contribution activation").into(),
+        );
     }
     for (import, offer) in selected_imports {
         if options.imports.selections.get(&import) != Some(&offer) {

@@ -119,6 +119,9 @@ impl Turn {
         for skill in context.skills.values() {
             messages.push(json!({"role": "system", "content": skill.instructions}));
         }
+        for recovery in &context.recovery {
+            messages.push(json!({"role": "user", "content": recovery}));
+        }
         for (turn_index, turn) in context.history.iter().enumerate() {
             messages.push(json!({"role": "user", "content": turn.prompt}));
             let mut position = 0;
@@ -254,6 +257,33 @@ mod tests {
             ..Default::default()
         };
         (codecs, context)
+    }
+
+    #[test]
+    fn reviewed_recovery_is_context_without_executable_tool_authority() {
+        let context = ModelContext {
+            recovery: vec![
+                "Interrupted turn 0; local/removed: UNKNOWN; review: inspected, retain the effect"
+                    .into(),
+            ],
+            ..Default::default()
+        };
+        let turn = Turn::new("continue", &context, &Codecs::new()).unwrap();
+        assert_eq!(turn.messages[0]["role"], "user");
+        assert_eq!(turn.messages[0]["content"], context.recovery[0]);
+        assert!(turn.exchange.declarations().is_empty());
+        assert!(
+            turn.exchange
+                .accept(
+                    WireCall {
+                        id: "retry".into(),
+                        name: "removed".into(),
+                        arguments: "{}".into(),
+                    },
+                    String::new()
+                )
+                .is_err()
+        );
     }
 
     #[test]

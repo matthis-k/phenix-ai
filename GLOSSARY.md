@@ -134,3 +134,11 @@ _Avoid_: Kernel, graph runtime
 **Tool environment**:
 The application context in which a tool executes.
 _Avoid_: Network session, plugin host
+
+**Turn attempt**:
+One submitted conversation turn, whether completed or interrupted. Its tool attempts distinguish recorded outcomes from unknown effects.
+_Avoid_: Committed turn, request scope
+
+**Recovery review**:
+An explicit acknowledgement of an interrupted **turn attempt** after its effects have been inspected. The acknowledgement does not change an unknown outcome into a success or failure.
+_Avoid_: Retry, rollback, cancellation

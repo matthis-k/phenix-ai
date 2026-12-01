@@ -38,6 +38,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 ## Composition and authority
 
 - The host selects plugin revisions and issues exact grants, origins, and priorities. Contributions declare patches, dependencies, offers, and imports. Shape equality establishes neither a contract claim nor authority.
+- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no writes or resources.
 - Compose from a frozen base. Require one consistent selection. Reject missing dependencies, ambiguous conflicts, invalid grants, and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
 - Treat private replacement and additive extension as separate permissions. Require author opt-in and exact grants at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations. Grant neither descendant nor incident-edge authority implicitly.
 - Replace a component only through its exact public interface. A different provider may use an explicit composite with the old interface. The composite handles conversions, supplies additional inputs, and consumes additional outputs. Implicit width subtyping is out of scope.
@@ -74,6 +75,8 @@ Start with executable mocks. Exercise real contribution selection, nested extens
 - Agent Client Protocol (ACP): make it an optional plugin for both harnesses. Translate incoming protocol events into authorized graph inputs and observe outgoing graph events. Keep protocol handling outside the scheduler.
 
 Keep provider selection, credentials, and durable application state outside Graph.
+
+- Record a durable tool attempt before dispatch and its checked outcome before model continuation. Preserve incomplete attempts after failure, cancellation, or process exit. An absent outcome remains unknown. Require explicit recovery review before another turn can follow a dispatched tool in an incomplete attempt. Review does not retry tools or fence outstanding native effects.
 
 - Use maintained upstream Rust crates for standard protocol implementations and provider API clients wherever they satisfy the required contract. Keep dependencies in the adapter/application layer; Phenix owns authority, lifecycle, and translation into its native contracts. A handwritten standard protocol requires a documented gap in suitable crates. Verify explicit credentials and endpoints, bounded work, cancellation, error handling, and tool correlation before replacing an adapter. Remove superseded implementations; do not add compatibility fallbacks.
 - Discover provider/model capabilities through ordinary contributions and resolve explicit host selection without implicit provider priority. Publish provider-reported usage and independent quota/reset observations through common application types; missing values remain unknown. Accounting is not authorization or an automatic retry policy.

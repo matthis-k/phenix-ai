@@ -35,6 +35,9 @@ pub struct ModelContext {
     pub tools: ToolCatalog,
     pub skills: BTreeMap<Key, Skill>,
     pub history: Vec<TurnRecord>,
+    /// Host-reviewed interrupted attempts. Descriptive evidence only; never
+    /// authorization to replay a tool or assume an unknown effect was rolled back.
+    pub recovery: Vec<String>,
 }
 
 /// A model-visible snapshot factory, not an authority to select new tools.

@@ -1,7 +1,7 @@
 //! Native launcher selects independent frontends and host composition.
 use phenix_agent::{
     AgentEvent,
-    conversation::{self, Conversation, TurnCodec},
+    conversation::{Conversation, ConversationCodec},
     harness::{self, Composition, Environment},
     local::{FILES, READ_TEXT, ReadableFiles, read_text},
     mock::MockModel,
@@ -9,6 +9,7 @@ use phenix_agent::{
     tools::Tool,
 };
 mod credentials;
+mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
 use phenix_provider_openai::{ChatEndpoint, Limits};
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter|opencode-zen|opencode-go> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter|acp-opencode-zen|acp-opencode-go> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter|opencode-zen|opencode-go> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter|acp-opencode-zen|acp-opencode-go> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -31,7 +32,7 @@ fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
         registry.mount_sqlite("conversation", std::path::Path::new(path))?;
     }
     let address = Address::parse("store://conversation/turns")?;
-    registry.register(&address, TurnCodec.schema())?;
+    registry.register(&address, ConversationCodec.schema())?;
     let session = registry.session([Grant::new(
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
@@ -75,7 +76,7 @@ fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Sen
             fixture_tools(),
             additional,
             Composition {
-                extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
+                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
         )?;
@@ -360,7 +361,7 @@ fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + 
             local,
             BTreeMap::new(),
             Composition {
-                extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
+                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
         )?;
@@ -490,7 +491,7 @@ fn run_acp_chat(
             credential_source,
             &files,
             Composition {
-                extensions: vec![conversation::extension(), phenix_frontend_acp::extension()],
+                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
         )?;
@@ -523,6 +524,11 @@ fn chat_endpoint(name: &str) -> Option<ChatEndpoint> {
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if let [command, rest @ ..] = args
+        && command == "recovery"
+    {
+        return recovery::run(rest);
+    }
     if let [command, action, slot] = args
         && command == "credential"
     {
@@ -579,7 +585,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     };
     let conversation = history(path)?;
     let composition = Composition {
-        extensions: vec![conversation::extension()],
+        extensions: vec![conversation.extension()],
         ..Default::default()
     };
     let host = if backend == "fake" {

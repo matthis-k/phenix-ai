@@ -2,7 +2,7 @@
 
 use phenix_agent::{
     AgentEvent,
-    conversation::{self, Conversation, TurnCodec, TurnRecord},
+    conversation::{Conversation, ConversationCodec, TurnRecord},
     harness::{self, Composition, Environment},
     model::{context::ModelContext, fake::provider},
 };
@@ -17,7 +17,9 @@ fn provision(path: &Path) -> Conversation {
     let registry = Registry::new();
     registry.mount_sqlite("conversation", path).unwrap();
     let address = Address::parse("store://conversation/turns").unwrap();
-    registry.register(&address, TurnCodec.schema()).unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
     let session = registry.session([Grant::new(
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
@@ -54,7 +56,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
             Environment::new(),
             BTreeMap::new(),
             Composition {
-                extensions: vec![conversation::extension()],
+                extensions: vec![history.extension()],
                 ..Default::default()
             },
         )
@@ -111,7 +113,9 @@ fn read_only_grant_does_not_allow_appending_history() {
     let registry = Registry::new();
     registry.mount_memory("conversation").unwrap();
     let address = Address::parse("store://conversation/turns").unwrap();
-    registry.register(&address, TurnCodec.schema()).unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
     let session = registry.session([Grant::new(
         Scope::Dataset(address.clone()),
         [Operation::Read],
@@ -136,7 +140,9 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
         let registry = Registry::new();
         registry.mount_memory("conversation").unwrap();
         let address = Address::parse("store://conversation/turns").unwrap();
-        registry.register(&address, TurnCodec.schema()).unwrap();
+        registry
+            .register(&address, ConversationCodec.schema())
+            .unwrap();
         let history = Conversation::new(
             registry.session([Grant::new(
                 Scope::Dataset(address.clone()),
@@ -166,7 +172,7 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
             tools(),
             additional,
             Composition {
-                extensions: vec![conversation::extension()],
+                extensions: vec![history.extension()],
                 ..Default::default()
             },
         )
@@ -196,7 +202,9 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
     let registry = Registry::new();
     registry.mount_memory("conversation").unwrap();
     let address = Address::parse("store://conversation/turns").unwrap();
-    registry.register(&address, TurnCodec.schema()).unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
     let session = registry.session([Grant::new(
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
@@ -219,7 +227,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
             tools(),
             additional,
             Composition {
-                extensions: vec![conversation::extension()],
+                extensions: vec![history.extension()],
                 ..Default::default()
             },
         )
@@ -253,7 +261,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
 }
 
 #[test]
-fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_turn() {
+fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_attempt() {
     use phenix_agent::{
         conversation::ConversationPoll,
         mock::acp,
@@ -266,7 +274,9 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
     let registry = Registry::new();
     registry.mount_memory("conversation").unwrap();
     let address = Address::parse("store://conversation/turns").unwrap();
-    registry.register(&address, TurnCodec.schema()).unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
     let session = registry.session([Grant::new(
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
@@ -289,7 +299,7 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
             tools(),
             additional,
             Composition {
-                extensions: vec![conversation::extension(), acp::extension()],
+                extensions: vec![history.extension(), acp::extension()],
                 ..Default::default()
             },
         )
@@ -304,6 +314,10 @@ fn incremental_conversation_commits_only_on_settlement_and_discards_cancelled_tu
         assert!(cancelled.complete_job(job.run()).is_err());
         assert_eq!(history.load().unwrap(), before);
         drop(cancelled);
+        let recovery = history.recoveries().unwrap().pop().unwrap();
+        assert_eq!(recovery.attempt.prompt, "cancel");
+        assert!(recovery.attempt.tools.is_empty());
+        assert!(recovery.attempt.review.is_some());
 
         let ingress = generation
             .compiled()

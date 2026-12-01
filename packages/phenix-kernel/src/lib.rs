@@ -879,6 +879,12 @@ pub struct ImportPolicy {
 #[derive(Default)]
 pub struct BuildOptions {
     pub imports: ImportPolicy,
+    /// Exact contributions to prepare and compose. None selects every registered
+    /// contribution; Some selects only these keys. Dependencies must also be
+    /// selected explicitly. Selection never supplies write or resource grants.
+    /// Offers and requirements of inactive contributions are unavailable.
+    /// Enabled contributions can still lose ordinary composition selection.
+    pub enabled_contributions: Option<BTreeSet<Key>>,
     /// Host-owned selection budget per composer update, including self-import previews.
     pub selection_limits: SelectionLimits,
     /// Cumulative logical composition planning policy for this entire build,
@@ -891,6 +897,16 @@ pub struct BuildOptions {
     /// Exact contributions allowed to inspect the entire compiled candidate
     /// during preparation. Empty by default; distinct from graph write grants.
     pub inspect_network: BTreeSet<Key>,
+}
+
+/// Registered composer identities in this leased revision, without executing
+/// preparation callbacks. Metadata contributions are not composers.
+pub fn contribution_keys(snapshot: &PluginSnapshot) -> BTreeSet<Key> {
+    snapshot
+        .keys()
+        .filter(|(_, kind, _)| *kind == "kernel.contribution")
+        .map(|(_, _, id)| Key::new(snapshot.name(), id))
+        .collect()
 }
 
 impl BuildOptions {

@@ -148,6 +148,7 @@ fn independently_contributed_tools_and_skills_in_both_profiles() {
             ]),
         );
         let mut expected = ModelContext {
+            recovery: Vec::new(),
             tools: BTreeMap::from([(
                 "local".into(),
                 BTreeMap::from([(

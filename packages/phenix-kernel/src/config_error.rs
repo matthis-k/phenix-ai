@@ -36,6 +36,9 @@ pub enum ConfigurationError {
     UnknownOffer {
         offer: Key,
     },
+    UnknownContribution {
+        contribution: Key,
+    },
     InvalidConsumer {
         requirement: Key,
         consumer: Key,
@@ -89,6 +92,12 @@ impl fmt::Display for ConfigurationError {
                 write!(f, "host policy names unknown requirement: {requirement:?}")
             }
             Self::UnknownOffer { offer } => write!(f, "host policy names unknown offer: {offer:?}"),
+            Self::UnknownContribution { contribution } => {
+                write!(
+                    f,
+                    "host activation names unknown contribution: {contribution:?}"
+                )
+            }
             Self::InvalidConsumer {
                 requirement,
                 consumer,
