@@ -2,6 +2,7 @@
 use phenix_agent::{
     AgentEvent,
     conversation::{Conversation, ConversationCodec},
+    frontend::TurnLimits,
     harness::{self, Composition, Environment},
     local::{FILES, READ_TEXT, ReadableFiles, read_text},
     mock::MockModel,
@@ -10,6 +11,7 @@ use phenix_agent::{
 };
 mod credentials;
 mod recovery;
+mod turn_limits;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
 use phenix_provider_openai::{ChatEndpoint, Limits};
@@ -49,7 +51,11 @@ fn fixture_tools() -> Environment {
     }))
 }
 
-fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp(
+    profile: &str,
+    root: Option<&Path>,
+    limits: TurnLimits,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let advanced = match profile {
         "local" => false,
         "advanced" => true,
@@ -80,7 +86,11 @@ fn run_acp(profile: &str, root: Option<&Path>) -> Result<(), Box<dyn Error + Sen
                 ..Default::default()
             },
         )?;
-        Ok(phenix_frontend_acp::Session::new(host, conversation))
+        Ok(phenix_frontend_acp::Session::new(
+            host,
+            conversation,
+            limits,
+        ))
     })
 }
 
@@ -343,7 +353,10 @@ fn workspace_create_codec() -> phenix_provider_json::Codec {
     )
 }
 
-fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_acp_read_fixture(
+    files: LocalFiles,
+    limits: TurnLimits,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     phenix_frontend_acp::serve(false, move |_, _, _| {
         let conversation = history(":memory:")?;
         let local = files.environment()?;
@@ -365,7 +378,11 @@ fn run_acp_read_fixture(files: LocalFiles) -> Result<(), Box<dyn Error + Send + 
                 ..Default::default()
             },
         )?;
-        Ok(phenix_frontend_acp::Session::new(host, conversation))
+        Ok(phenix_frontend_acp::Session::new(
+            host,
+            conversation,
+            limits,
+        ))
     })
 }
 
@@ -476,6 +493,7 @@ fn run_acp_chat(
     model: &str,
     credential_source: &str,
     files: LocalFiles,
+    limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
     if model.trim().is_empty() {
@@ -495,7 +513,11 @@ fn run_acp_chat(
                 ..Default::default()
             },
         )?;
-        Ok(phenix_frontend_acp::Session::new(host, conversation))
+        Ok(phenix_frontend_acp::Session::new(
+            host,
+            conversation,
+            limits,
+        ))
     })
 }
 
@@ -506,6 +528,7 @@ fn run_acp_chat(
     _: &str,
     _: &str,
     _: LocalFiles,
+    _: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
@@ -534,20 +557,21 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return credentials::manage(action, slot);
     }
+    let (limits, args) = turn_limits::parse(args)?;
     if let [frontend, profile] = args
         && frontend == "acp-fake"
     {
-        return run_acp(profile, None);
+        return run_acp(profile, None, limits);
     }
     if let [frontend, profile, root] = args
         && frontend == "acp-fake"
     {
-        return run_acp(profile, Some(Path::new(root)));
+        return run_acp(profile, Some(Path::new(root)), limits);
     }
     if let [frontend, rest @ ..] = args
         && frontend == "acp-read-fixture"
     {
-        return run_acp_read_fixture(LocalFiles::parse(rest)?);
+        return run_acp_read_fixture(LocalFiles::parse(rest)?, limits);
     }
     if let [
         frontend,
@@ -566,6 +590,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             model,
             credential_source,
             LocalFiles::parse(grants)?,
+            limits,
         );
     }
     let (backend, profile, path) = match args {
@@ -627,7 +652,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             continue;
         }
         let mut write_result = Ok(());
-        conversation.run_turn(&generation, prompt, 4096, |event| {
+        conversation.run_turn(&generation, prompt, limits, |event| {
             if let AgentEvent::Delta(text) = event
                 && write_result.is_ok()
             {
@@ -644,13 +669,19 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
-        println!("{USAGE}");
-        return Ok(());
+        println!("{USAGE}\n\n{}", turn_limits::HELP);
+        return std::process::ExitCode::SUCCESS;
     }
-    run(&args)
+    match run(&args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -745,7 +776,7 @@ mod workspace_tests {
             let generation = host.active().unwrap();
             let run = |prompt: &str| {
                 let mut events = Vec::new();
-                run_turn(&generation, prompt.into(), 256, |event| {
+                run_turn(&generation, prompt.into(), Default::default(), |event| {
                     events.push(event.clone())
                 })
                 .unwrap();

@@ -323,6 +323,7 @@ pub struct SelectedTool {
     pub offer: Key,
     pub producer: Key,
     pub path: String,
+    pub placeable: bool,
     pub descriptor: Option<ToolDescriptor>,
 }
 
@@ -382,6 +383,7 @@ impl SelectedTool {
                             offer: offer.offer,
                             producer: offer.producer,
                             path: offer.path,
+                            placeable: offer.placeable,
                             descriptor,
                         },
                     )

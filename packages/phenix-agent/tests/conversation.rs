@@ -72,7 +72,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
             .run_turn(
                 &generation,
                 "inspect restored history".into(),
-                256,
+                Default::default(),
                 |event| {
                     if let AgentEvent::Delta(text) = event {
                         response.push_str(text);
@@ -87,17 +87,30 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         assert_eq!(turns[1].assistant, response);
         assert!(
             history
-                .run_turn(&generation, "cancel before execution".into(), 0, |_| {})
+                .run_turn(
+                    &generation,
+                    "cancel before execution".into(),
+                    phenix_agent::frontend::TurnLimits {
+                        max_jobs: Some(0),
+                        ..Default::default()
+                    },
+                    |_| {}
+                )
                 .is_err()
         );
         assert_eq!(history.load().unwrap(), turns);
         let mut next_response = String::new();
         history
-            .run_turn(&generation, "inspect latest history".into(), 256, |event| {
-                if let AgentEvent::Delta(text) = event {
-                    next_response.push_str(text);
-                }
-            })
+            .run_turn(
+                &generation,
+                "inspect latest history".into(),
+                Default::default(),
+                |event| {
+                    if let AgentEvent::Delta(text) = event {
+                        next_response.push_str(text);
+                    }
+                },
+            )
             .unwrap();
         let latest = ModelContext {
             history: turns,
@@ -178,7 +191,12 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
         )
         .unwrap();
         history
-            .run_turn(&host.active().unwrap(), "fail".into(), 256, |_| {})
+            .run_turn(
+                &host.active().unwrap(),
+                "fail".into(),
+                Default::default(),
+                |_| {},
+            )
             .unwrap();
         let records = history.load().unwrap();
         assert_eq!(
@@ -234,7 +252,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
         .unwrap();
         let generation = host.active().unwrap();
         history
-            .run_turn(&generation, "ab".into(), 256, |_| {})
+            .run_turn(&generation, "ab".into(), Default::default(), |_| {})
             .unwrap();
         let records = history.load().unwrap();
         let record = records.last().unwrap();
@@ -306,7 +324,9 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
         .unwrap();
         let generation = host.active().unwrap();
         let before = history.load().unwrap();
-        let mut cancelled = history.begin(&generation, "cancel".into()).unwrap();
+        let mut cancelled = history
+            .begin(&generation, "cancel".into(), Default::default())
+            .unwrap();
         let ConversationPoll::Job(job) = cancelled.poll().unwrap() else {
             panic!("expected an owned job");
         };
@@ -333,6 +353,7 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
                 &ingress,
                 acp::PromptRequest { text: "ab".into() },
                 "ab".into(),
+                Default::default(),
             )
             .unwrap();
         turn.observe(capture);

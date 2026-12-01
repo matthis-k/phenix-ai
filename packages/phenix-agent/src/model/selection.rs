@@ -2,7 +2,7 @@
 //! Discovery is read-only; the host still approves the chosen revision,
 //! exact import and component writes before publishing a generation.
 
-use super::ModelProfile;
+use super::{ModelProfile, OfferedModelProfile};
 use crate::{CONTRACTS_PLUGIN, MODEL_CONTRACT};
 use phenix_kernel::{Key, OfferedComponent, component_offers};
 use phenix_plugin::{Code, Failure, PluginSnapshot};
@@ -42,8 +42,8 @@ impl ModelSelection {
                     continue;
                 }
                 let profile = snapshot
-                    .get::<ModelProfile>(&component.offer.id)
-                    .map(|profile| (*profile).clone());
+                    .get::<OfferedModelProfile>(&component.offer.id)
+                    .map(|entry| entry.profile.clone());
                 let needs_profile = self.provider.is_some()
                     || self.model.is_some()
                     || !self.required_capabilities.is_empty();

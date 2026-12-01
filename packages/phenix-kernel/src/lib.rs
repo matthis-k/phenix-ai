@@ -656,7 +656,7 @@ impl Contribution {
                 id: id.into(),
                 requires: Vec::new(),
                 routes: Vec::new(),
-                patch,
+                body: StaticBody::Patch(patch),
                 prepare: None,
             },
             offers: Vec::new(),
@@ -681,7 +681,9 @@ impl Contribution {
     }
 
     /// Register a component and its checked contract offer as one declaration.
-    /// This creates no grants; ordinary registration and final validation apply.
+    /// The host may place a single offered definition at an explicit path.
+    /// Adding a preparation callback or another offer fixes the declared paths.
+    /// Placement supplies no grants. Final contract and origin checks still apply.
     pub fn offered_component(
         id: impl Into<String>,
         path: impl Into<String>,
@@ -698,11 +700,13 @@ impl Contribution {
                 Box::new(error),
             )
         })?;
-        Ok(Self::new(
-            id,
-            NetworkPatch::new([phenix_graph::compose::Edit::add(&path, definition)]),
-        )
-        .offer(offer, path, contract_key))
+        let offer = offer.into();
+        let mut contribution = Self::new(id, NetworkPatch::new([]));
+        contribution.inner.body = StaticBody::Component {
+            offer: offer.clone(),
+            definition: Arc::new(definition),
+        };
+        Ok(contribution.offer(offer, path, contract_key))
     }
 
     /// Prepare only a candidate patch, without manually constructing empty
@@ -766,6 +770,9 @@ impl Contribution {
     ) -> Result<(), phenix_plugin::Failure> {
         let key = Key::new(registrar.owner(), &self.inner.id);
         let mut bundle = phenix_plugin::Registrar::new(registrar.owner())?;
+        let placeable = matches!(self.inner.body, StaticBody::Component { .. })
+            && self.inner.prepare.is_none()
+            && self.offers.len() == 1;
         bundle.add(self.inner)?;
         for (id, unit, contract) in self.offers {
             bundle.add(NetworkOffer {
@@ -773,6 +780,7 @@ impl Contribution {
                 producer: key.clone(),
                 unit,
                 contract,
+                placeable,
             })?;
         }
         for (id, contract) in self.imports {
@@ -786,11 +794,19 @@ impl Contribution {
     }
 }
 
+enum StaticBody {
+    Patch(NetworkPatch),
+    Component {
+        offer: String,
+        definition: Arc<phenix_graph::ComponentDef>,
+    },
+}
+
 struct RegisteredContribution {
     id: String,
     requires: Vec<Key>,
     routes: Vec<String>,
-    patch: NetworkPatch,
+    body: StaticBody,
     prepare: Option<Box<Prepare>>,
 }
 
@@ -817,12 +833,14 @@ impl phenix_plugin::Contribution for ContractDefinition {
 
 /// An offer names an actual unit, never a purported implementation shape.
 /// Every offer is checked after all composition, including unused offers.
+#[derive(Clone)]
 struct NetworkOffer {
     id: String,
     /// Exact contribution responsible for creating the offered unit.
     producer: Key,
     unit: String,
     contract: Key,
+    placeable: bool,
 }
 
 impl phenix_plugin::Contribution for NetworkOffer {
@@ -841,6 +859,8 @@ pub struct OfferedComponent {
     pub producer: Key,
     pub path: String,
     pub contract: Key,
+    /// The host can choose this single component's path at composition time.
+    pub placeable: bool,
 }
 
 /// Inspect the declared offers of one staged or published plugin snapshot.
@@ -855,6 +875,7 @@ pub fn component_offers(snapshot: &PluginSnapshot) -> Vec<OfferedComponent> {
             producer: offer.producer.clone(),
             path: offer.unit.clone(),
             contract: offer.contract.clone(),
+            placeable: offer.placeable,
         })
         .collect()
 }
@@ -879,6 +900,9 @@ pub struct ImportPolicy {
 #[derive(Default)]
 pub struct BuildOptions {
     pub imports: ImportPolicy,
+    /// Explicit paths by offer identity. Only enabled, placeable offers accept
+    /// overrides. Writes and resources must be granted at the resulting path.
+    pub component_placements: BTreeMap<Key, String>,
     /// Exact contributions to prepare and compose. None selects every registered
     /// contribution; Some selects only these keys. Dependencies must also be
     /// selected explicitly. Selection never supplies write or resource grants.

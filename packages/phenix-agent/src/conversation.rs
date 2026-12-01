@@ -4,7 +4,7 @@
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, MODEL_CONTRACT, ModelInput,
     ToolCall, ToolOutcome, ToolResult,
-    frontend::{Turn, TurnPoll},
+    frontend::{Turn, TurnLimits, TurnPoll, attach_cleanup},
     harness::Extension,
     model::context::{ContextSource, ModelContext},
 };
@@ -21,34 +21,6 @@ use phenix_storage::{Address, Session};
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
 pub use journal::{ConversationCodec, Recovery, ToolAttempt, TurnAttempt};
-
-/// A primary failure and a subsequent retirement or journal failure. The
-/// original concrete causes and their code leases remain owned by this error.
-#[derive(Debug)]
-pub struct ConversationFailure {
-    pub primary: CallbackError,
-    pub cleanup: CallbackError,
-}
-impl std::fmt::Display for ConversationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}; conversation cleanup failed: {}",
-            self.primary, self.cleanup
-        )
-    }
-}
-impl std::error::Error for ConversationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.primary.as_ref())
-    }
-}
-fn attach_cleanup(primary: CallbackError, cleanup: Result<(), CallbackError>) -> CallbackError {
-    match cleanup {
-        Ok(()) => primary,
-        Err(cleanup) => Box::new(ConversationFailure { primary, cleanup }),
-    }
-}
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The native outcome preserves success, failure and optional partial output.
@@ -154,9 +126,7 @@ fn journal_patch(feedback: &str, model: &str, history: Conversation) -> NetworkP
         if context.is_cancelled() {
             return Err(Failure::application_message("journal request cancelled"));
         }
-        active
-            .dispatch(&call)
-            .map_err(|error| Failure::external("could not persist tool intent", error))?;
+        active.dispatch(&call)?;
         Ok(call)
     });
     let outcome = gate(move |context, input: ModelInput| {
@@ -288,11 +258,12 @@ impl Conversation {
         &'a self,
         generation: &'a Generation,
         prompt: String,
+        limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let ingress = generation
             .compiled()
             .bind_ingress(crate::PROMPT, InputKey::<String>::new(crate::PROMPT))?;
-        self.begin_with(generation, &ingress, prompt.clone(), prompt)
+        self.begin_with(generation, &ingress, prompt.clone(), prompt, limits)
     }
 
     /// The caller owns job execution and cancellation. The intent record is
@@ -303,12 +274,13 @@ impl Conversation {
         ingress: &IngressHandle<T>,
         input: T,
         prompt: String,
+        limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let capture = generation
             .compiled()
             .bind_capture(CAPTURE, OutputKey::<ModelInput>::new(CAPTURE))?;
-        let active = self.start_attempt(prompt)?;
-        let mut turn = match Turn::begin_with(generation, ingress, input) {
+        let active = self.start_attempt(prompt, limits.max_tool_calls)?;
+        let mut turn = match Turn::begin_with(generation, ingress, input, limits) {
             Ok(turn) => turn,
             Err(error) => {
                 active.cancel();
@@ -329,13 +301,12 @@ impl Conversation {
         &self,
         generation: &Generation,
         prompt: String,
-        budget: usize,
+        limits: TurnLimits,
         mut emit: impl FnMut(&AgentEvent),
     ) -> Result<(), CallbackError> {
         let mut wake = generation.with_session(|session| session.wake_listener())?;
-        let mut turn = self.begin(generation, prompt)?;
+        let mut turn = self.begin(generation, prompt, limits)?;
         let result = (|| -> Result<(), CallbackError> {
-            let mut remaining = budget;
             loop {
                 match turn.poll()? {
                     ConversationPoll::Events(events) => {
@@ -344,10 +315,6 @@ impl Conversation {
                         }
                     }
                     ConversationPoll::Job(job) => {
-                        if remaining == 0 {
-                            return Err(std::io::Error::other("turn step budget exhausted").into());
-                        }
-                        remaining -= 1;
                         turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                     }
                     ConversationPoll::Waiting => {

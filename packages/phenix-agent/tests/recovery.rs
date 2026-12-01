@@ -124,11 +124,15 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
         let generation = host.active().unwrap();
         assert!(
             history
-                .run_turn(&generation, "change".into(), 256, |_| {})
+                .run_turn(&generation, "change".into(), Default::default(), |_| {})
                 .is_err()
         );
         assert!(history.load().unwrap().is_empty());
-        assert!(history.begin(&generation, "must not retry".into()).is_err());
+        assert!(
+            history
+                .begin(&generation, "must not retry".into(), Default::default())
+                .is_err()
+        );
         drop(generation);
         drop(host);
         drop(history);
@@ -166,11 +170,16 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
         .unwrap();
         let mut answer = String::new();
         history
-            .run_turn(&host.active().unwrap(), "continue".into(), 256, |event| {
-                if let AgentEvent::Delta(text) = event {
-                    answer.push_str(text);
-                }
-            })
+            .run_turn(
+                &host.active().unwrap(),
+                "continue".into(),
+                Default::default(),
+                |event| {
+                    if let AgentEvent::Delta(text) = event {
+                        answer.push_str(text);
+                    }
+                },
+            )
             .unwrap();
         assert!(answer.contains("Verified the file change"));
         assert!(answer.contains("succeeded: changed"));
@@ -205,7 +214,9 @@ fn cancelling_after_an_effect_keeps_unknown_outcome_and_rejects_late_completion(
     )
     .unwrap();
     let generation = host.active().unwrap();
-    let mut turn = history.begin(&generation, "run".into()).unwrap();
+    let mut turn = history
+        .begin(&generation, "run".into(), Default::default())
+        .unwrap();
     let mut inspected = None;
     for _ in 0..256 {
         if let ConversationPoll::Job(job) = turn.poll().unwrap() {
@@ -230,7 +241,11 @@ fn cancelling_after_an_effect_keeps_unknown_outcome_and_rejects_late_completion(
     let recovery = history.recoveries().unwrap().remove(0);
     assert_eq!(recovery.attempt.tools.len(), 1);
     assert!(recovery.attempt.tools[0].outcome.is_none());
-    assert!(history.begin(&generation, "run".into()).is_err());
+    assert!(
+        history
+            .begin(&generation, "run".into(), Default::default())
+            .is_err()
+    );
     let inspected = inspected.unwrap();
     history
         .acknowledge(
@@ -279,7 +294,12 @@ fn crash_during_tool() {
     )
     .unwrap();
     history
-        .run_turn(&host.active().unwrap(), "run".into(), 256, |_| {})
+        .run_turn(
+            &host.active().unwrap(),
+            "run".into(),
+            Default::default(),
+            |_| {},
+        )
         .unwrap();
     panic!("crash fixture did not execute its tool");
 }
@@ -412,7 +432,9 @@ fn intent_write_failure_prevents_effect_and_outcome_write_failure_preserves_unce
         )
         .unwrap();
         let generation = host.active().unwrap();
-        let mut turn = history.begin(&generation, "run".into()).unwrap();
+        let mut turn = history
+            .begin(&generation, "run".into(), Default::default())
+            .unwrap();
         reject.store(!fail_outcome, Ordering::SeqCst);
         let mut failed = false;
         for _ in 0..256 {
@@ -477,7 +499,9 @@ fn cancellation_does_not_wait_for_a_blocked_journal_write() {
     )
     .unwrap();
     let generation = host.active().unwrap();
-    let mut turn = history.begin(&generation, "run".into()).unwrap();
+    let mut turn = history
+        .begin(&generation, "run".into(), Default::default())
+        .unwrap();
     let mut worker = JobWorker::new().unwrap();
     let mut cancelled = false;
     for _ in 0..256 {
@@ -514,5 +538,95 @@ fn cancellation_does_not_wait_for_a_blocked_journal_write() {
     let recovery = history.recoveries().unwrap().remove(0);
     assert_eq!(recovery.attempt.tools.len(), 1);
     assert!(recovery.attempt.tools[0].outcome.is_none());
+    assert!(history.require_recovered().is_err());
+}
+
+#[test]
+fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
+    // A provider can implement the public graph contract directly. Emit an
+    // actual call on each input, including checked feedback, without UI events.
+    struct DirectModel;
+    impl phenix_plugin::PluginInstance for DirectModel {
+        fn contribute(
+            &self,
+            into: &mut phenix_plugin::Registrar,
+        ) -> Result<(), phenix_plugin::Failure> {
+            phenix_kernel::Contribution::offered_component(
+                "main",
+                "direct",
+                "direct",
+                phenix_kernel::Key::new(
+                    phenix_agent::CONTRACTS_PLUGIN,
+                    phenix_agent::MODEL_CONTRACT,
+                ),
+                &phenix_agent::model_contract(),
+                phenix_graph::ComponentDef::primitive(
+                    phenix_agent::model_contract().required().clone(),
+                    Arc::new(|| DirectModel),
+                ),
+            )?
+            .register(into)
+        }
+    }
+    impl phenix_graph::Process for DirectModel {
+        fn step(
+            &mut self,
+            context: &mut phenix_graph::ProcessContext,
+        ) -> Result<phenix_graph::Step, Failure> {
+            if context.take("input").is_some() {
+                let call = ToolCall {
+                    name: "effect".into(),
+                    environment: "local".into(),
+                    arguments: "run".into(),
+                };
+                Ok(phenix_graph::Step::Emit(
+                    phenix_graph::ProcessEmission::new("tool", phenix_graph::Value::local(call)),
+                ))
+            } else {
+                Ok(phenix_graph::Step::Complete)
+            }
+        }
+    }
+    let registry = Registry::new();
+    registry.mount_memory("history").unwrap();
+    let history = conversation(registry);
+    let effects = Arc::new(AtomicUsize::new(0));
+    let changed = effects.clone();
+    let host = harness::compose(
+        |_| DirectModel,
+        Environment::new().with_tool(Tool::new("effect", move |text: String| {
+            changed.fetch_add(1, Ordering::SeqCst);
+            Ok(text)
+        })),
+        BTreeMap::new(),
+        Composition {
+            extensions: vec![history.extension()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let limits = phenix_agent::frontend::TurnLimits {
+        max_tool_calls: 1,
+        ..Default::default()
+    };
+    let error = history
+        .run_turn(&host.active().unwrap(), "run".into(), limits, |_| {})
+        .unwrap_err();
+    let mut cause: &(dyn std::error::Error + 'static) = error.as_ref();
+    while cause
+        .downcast_ref::<phenix_agent::frontend::TurnLimitExceeded>()
+        .is_none()
+    {
+        cause = cause
+            .source()
+            .expect("tool limit must retain its typed cause");
+    }
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    let attempt = &history.recoveries().unwrap()[0].attempt;
+    assert_eq!(attempt.tools.len(), 1);
+    assert!(matches!(
+        attempt.tools[0].outcome,
+        Some(ToolOutcome::Succeeded { .. })
+    ));
     assert!(history.require_recovered().is_err());
 }

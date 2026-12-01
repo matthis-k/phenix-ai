@@ -191,9 +191,14 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         .unwrap();
         let generation = host.active().unwrap();
         let mut events = Vec::new();
-        run_turn(&generation, "look up the value".into(), 256, |event| {
-            events.push(event.clone());
-        })
+        run_turn(
+            &generation,
+            "look up the value".into(),
+            Default::default(),
+            |event| {
+                events.push(event.clone());
+            },
+        )
         .unwrap();
         server.join().unwrap();
         assert!(events.contains(&AgentEvent::Delta("looking".into())));
@@ -267,7 +272,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
     .unwrap();
     let generation = host.active().unwrap();
     let mut worker = JobWorker::new().unwrap();
-    let mut turn = Turn::begin(&generation, "stall".into()).unwrap();
+    let mut turn = Turn::begin(&generation, "stall".into(), Default::default()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut saw_request = false;
     loop {

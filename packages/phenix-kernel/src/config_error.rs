@@ -36,6 +36,9 @@ pub enum ConfigurationError {
     UnknownOffer {
         offer: Key,
     },
+    FixedPlacement {
+        offer: Key,
+    },
     UnknownContribution {
         contribution: Key,
     },
@@ -92,6 +95,9 @@ impl fmt::Display for ConfigurationError {
                 write!(f, "host policy names unknown requirement: {requirement:?}")
             }
             Self::UnknownOffer { offer } => write!(f, "host policy names unknown offer: {offer:?}"),
+            Self::FixedPlacement { offer } => {
+                write!(f, "offer has a fixed component path: {offer:?}")
+            }
             Self::UnknownContribution { contribution } => {
                 write!(
                     f,

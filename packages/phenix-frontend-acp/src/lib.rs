@@ -2,7 +2,7 @@
 use phenix_agent::{
     AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
     conversation::{Conversation, ConversationPoll},
-    frontend::worker::JobWorker,
+    frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     harness::Extension,
     prompt_contract,
 };
@@ -108,14 +108,16 @@ pub struct Session {
     host: KernelHost,
     history: Conversation,
     turn_number: u64,
+    limits: TurnLimits,
 }
 
 impl Session {
-    pub fn new(host: KernelHost, history: Conversation) -> Self {
+    pub fn new(host: KernelHost, history: Conversation, limits: TurnLimits) -> Self {
         Self {
             host,
             history,
             turn_number: 0,
+            limits,
         }
     }
 
@@ -212,15 +214,19 @@ impl Session {
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let mut turn = self
             .history
-            .begin_with(&generation, &ingress, input, text)
+            .begin_with(&generation, &ingress, input, text, self.limits)
             .map_err(|_| internal("could not admit prompt"))?;
-        let mut budget = 4096;
         loop {
             if cancelled() {
                 turn.cancel().map_err(|_| internal("cancel failed"))?;
                 return Ok(PromptResponse::new(StopReason::Cancelled));
             }
-            match turn.poll().map_err(|_| internal("agent turn failed"))? {
+            match turn
+                .poll()
+                .map_err(|error| match error.downcast_ref::<TurnLimitExceeded>() {
+                    Some(limit) => internal(&limit.to_string()),
+                    None => internal("agent turn failed"),
+                })? {
                 ConversationPoll::Events(events) => {
                     for event in events {
                         if let Some(update) = projection.event(event)? {
@@ -230,10 +236,6 @@ impl Session {
                 }
                 ConversationPoll::ToolFinished(result) => notify(projection.finished(result)?)?,
                 ConversationPoll::Job(job) => {
-                    if budget == 0 {
-                        return Err(internal("turn step budget exhausted"));
-                    }
-                    budget -= 1;
                     let Some(completion) = worker
                         .execute(job, &mut cancelled)
                         .map_err(|_| internal("owned job worker failed"))?

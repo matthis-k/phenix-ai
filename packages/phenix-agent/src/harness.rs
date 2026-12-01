@@ -9,9 +9,9 @@ use crate::{
         context::{ModelContext, Skill},
         selection::ModelSelection,
     },
-    tools::{SelectedTool, Tool, select_tools, tool_port},
+    tools::{SelectedTool, select_tools, tool_port},
 };
-use phenix_graph::{ValidatedResourceSet, compose::Footprint, runtime::RequestFailurePolicy};
+use phenix_graph::{compose::Footprint, runtime::RequestFailurePolicy};
 use phenix_kernel::{
     BuildOptions, CallbackError, Key, OfferedComponent, contribution_keys, host::KernelHost,
 };
@@ -24,52 +24,8 @@ use std::{
 const MODEL: &str = "harness-model";
 const ROUTES: &str = "harness-environments";
 
-/// Host-selected tool declarations and grants. Tool code cannot select its
-/// own capabilities. Empty environments reject every named call.
-#[derive(Default)]
-pub struct Environment {
-    tools: Vec<(Tool, ValidatedResourceSet)>,
-    plugins: Vec<ToolPlugin>,
-}
-
-struct ToolPlugin {
-    owner: String,
-    instance: Box<dyn PluginInstance>,
-    selected: BTreeMap<String, ValidatedResourceSet>,
-}
-
-impl Environment {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_tool(self, tool: Tool) -> Self {
-        self.with_resources(tool, ValidatedResourceSet::default())
-    }
-
-    pub fn with_resources(mut self, tool: Tool, resources: ValidatedResourceSet) -> Self {
-        self.tools.push((tool, resources));
-        self
-    }
-
-    /// Select ordinary named tool offers from an independent plugin.
-    /// Preserve the original owner and placement. Activate and grant only
-    /// selected offer producers. Required helper contributions need explicit
-    /// host activation and grants through an extension policy.
-    pub fn with_plugin(
-        mut self,
-        owner: impl Into<String>,
-        instance: impl PluginInstance + 'static,
-        selected: BTreeMap<String, ValidatedResourceSet>,
-    ) -> Self {
-        self.plugins.push(ToolPlugin {
-            owner: owner.into(),
-            instance: Box::new(instance),
-            selected,
-        });
-        self
-    }
-}
+mod environment;
+pub use environment::Environment;
 
 /// Explicit host selection of an independent plugin and its trusted policy.
 /// The policy callback receives selected model metadata, not a runtime handle.
@@ -210,80 +166,26 @@ pub fn compose_selected(
         let key = catalog.register(&extension.owner, Ok)?;
         extension_stages.push((key, HostPlugin(extension.instance), extension.policy));
     }
-    let mut options = BuildOptions {
-        enabled_contributions: Some([Key::new(LOOP_PLUGIN, "main")].into()),
-        ..Default::default()
-    };
+    let mut enabled = BTreeSet::from([Key::new(LOOP_PLUGIN, "main")]);
+    let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
     options.execution.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
     options.imports.allow = Some(Default::default());
-    let mut providers = Vec::new();
-    let mut placements = BTreeMap::new();
-    for (environment, mut configured) in additional {
-        // Inline declarations are ordinary plugins too, not a second
-        // registration path or a group that erases independent provenance.
-        for (tool, resources) in configured.tools {
-            let name = tool.name().to_owned();
-            let path = format!("tool-{}-{environment}-{}", environment.len(), tool.path());
-            let owner = format!("inline-{}-{environment}-{name}", environment.len());
-            configured.plugins.push(ToolPlugin {
-                owner,
-                instance: Box::new(tool.placement(path)),
-                selected: BTreeMap::from([(name, resources)]),
-            });
-        }
-        placements.insert(environment.clone(), BTreeMap::new());
-        for plugin in configured.plugins {
-            let key = catalog.register(&plugin.owner, Ok)?;
-            providers.push((
-                environment.clone(),
-                key,
-                HostPlugin(plugin.instance),
-                plugin.selected,
-            ));
-        }
+    let mut environments = BTreeMap::new();
+    for (name, configured) in additional {
+        let registered = configured.register(&name, &mut catalog)?;
+        environments.insert(name, registered);
     }
     let mut host = KernelHost::new(catalog.instance());
     let mut stages = vec![host.plugins().prepare_load(&contracts, ())?];
     let mut context = ModelContext::default();
-    for (environment, key, instance, grants) in providers {
-        let stage = host.plugins().prepare_load(&key, instance)?;
-        let snapshot = stage
-            .candidate()
-            .ok_or_else(|| std::io::Error::other("selected tool plugin has no snapshot"))?;
-        let mut discovered = SelectedTool::discover([snapshot])?;
-        let selected = placements
-            .get_mut(&environment)
-            .expect("configured environment");
-        for (name, resources) in grants {
-            let tool = discovered.remove(&name).ok_or_else(|| {
-                std::io::Error::other(format!("selected tool offer missing: {name}"))
-            })?;
-            let path = tool.path.clone();
-            if selected.insert(name, tool).is_some() {
-                return Err(std::io::Error::other("duplicate tool name in environment").into());
-            }
-            if options
-                .execution
-                .resources
-                .insert(path, resources)
-                .is_some()
-            {
-                return Err(std::io::Error::other("duplicate tool placement").into());
-            }
-        }
-        stages.push(stage);
-    }
     let mut tool_placements = BTreeMap::new();
-    for (environment, selected) in placements {
+    for (environment, configured) in environments {
+        let selected = configured.stage(&environment, host.plugins(), &mut stages, &mut options)?;
         for tool in selected.values() {
             let (producer, footprint) = tool.required_component();
-            options
-                .enabled_contributions
-                .as_mut()
-                .unwrap()
-                .insert(producer.clone());
+            enabled.insert(producer.clone());
             options
                 .composition
                 .entry(producer)
@@ -315,13 +217,9 @@ pub fn compose_selected(
     let mut extension_policies = Vec::new();
     for (key, instance, policy) in extension_stages {
         let stage = host.plugins().prepare_load(&key, instance)?;
-        options
-            .enabled_contributions
-            .as_mut()
-            .unwrap()
-            .extend(contribution_keys(
-                &stage.candidate().expect("loaded extension"),
-            ));
+        enabled.extend(contribution_keys(
+            &stage.candidate().expect("loaded extension"),
+        ));
         stages.push(stage);
         extension_policies.push(policy);
     }
@@ -349,11 +247,7 @@ pub fn compose_selected(
         .find(|stage| stage.name() == model_offer.offer.owner)
         .ok_or_else(|| std::io::Error::other("selected model has no candidate stage"))?;
     let model_import = Key::new(LOOP_PLUGIN, "model");
-    options
-        .enabled_contributions
-        .as_mut()
-        .unwrap()
-        .insert(model_offer.producer.clone());
+    enabled.insert(model_offer.producer.clone());
     options
         .imports
         .allow
@@ -386,11 +280,7 @@ pub fn compose_selected(
     );
     stages.push(model_stage);
     if !tool_placements.is_empty() {
-        options
-            .enabled_contributions
-            .as_mut()
-            .unwrap()
-            .insert(Key::new(ROUTES, "main"));
+        enabled.insert(Key::new(ROUTES, "main"));
         options
             .composition
             .entry(Key::new(ROUTES, "main"))
@@ -412,7 +302,8 @@ pub fn compose_selected(
     // The model was constructed using these selections. An extension can
     // declare additional imports but cannot silently replace that view.
     let selected_imports = options.imports.selections.clone();
-    let selected_contributions = options.enabled_contributions.clone().unwrap();
+    options.enabled_contributions = Some(enabled.clone());
+    let selected_paths = options.component_placements.clone();
     for policy in extension_policies {
         policy(&mut options, &model_offer)?;
     }
@@ -424,7 +315,7 @@ pub fn compose_selected(
     if !options
         .enabled_contributions
         .as_ref()
-        .is_some_and(|active| selected_contributions.is_subset(active))
+        .is_some_and(|active| enabled.is_subset(active))
     {
         return Err(
             std::io::Error::other("extension changed selected contribution activation").into(),
@@ -437,6 +328,18 @@ pub fn compose_selected(
             )
             .into());
         }
+    }
+    if selected_paths
+        .iter()
+        .any(|(offer, path)| options.component_placements.get(offer) != Some(path))
+        || options
+            .component_placements
+            .get(&model_offer.offer)
+            .is_some_and(|path| path != &model_offer.path)
+    {
+        return Err(
+            std::io::Error::other("extension changed a selected component placement").into(),
+        );
     }
     let candidate = host.prepare(stages, options, "agent-harness", |_| Ok(()))?;
     host.publish(candidate)?;

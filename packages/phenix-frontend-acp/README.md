@@ -42,8 +42,12 @@ turns across process restart, including user messages and tool exchanges.
 The root has one exclusive launcher owner (OS-released file lock); the caller
 must use a trusted root and the same profile/provider configuration. Replay
 reconstructs text chunks from the durable transcript, not the original packet
-timing. Replay tool IDs are deterministic within replay but deliberately use
-a different namespace from live IDs; cancelled turns are not persisted.
+timing. Replay tool IDs are deterministic within replay and have a separate
+namespace from live IDs. Interrupted attempts retain the last durable tool
+boundary. Inspect tool-bearing interruptions with `phenix-agent recovery list`
+and acknowledge the inspected revision before sending a new prompt.
+
+ACP and native turns share the launcher's [turn limits](../phenix-agent-cli/README.md#turn-limits).
 
 ### Host-granted local tools
 

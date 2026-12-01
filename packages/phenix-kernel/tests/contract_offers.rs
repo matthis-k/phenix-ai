@@ -215,3 +215,57 @@ fn offers_cannot_launder_foreign_nodes_modules_or_replacement_generations() {
         }
     }
 }
+
+#[test]
+fn placement_requires_an_enabled_single_definition_and_an_exact_write_grant() {
+    use phenix_graph::compose::Footprint;
+    use phenix_kernel::{ConfigurationError, Contribution, ResolutionError};
+    struct Provider;
+    impl PluginInstance for Provider {
+        fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
+            let contract = support::contract("example/service@1");
+            into.add(ContractDefinition {
+                id: "contract".into(),
+                contract: contract.clone(),
+            })?;
+            let component = |id| {
+                Contribution::offered_component(
+                    id,
+                    id,
+                    id,
+                    Key::new("provider", "contract"),
+                    &contract,
+                    (*support::definition(false, false, 1, "example/service@1")).clone(),
+                )
+            };
+            component("movable")?.register(into)?;
+            component("prepared")?
+                .prepare(|_| panic!("fixed preparation must not run"))
+                .register(into)
+        }
+    }
+    let snapshot = support::snapshot("provider", Provider);
+    let build = |enable: &str, place: &str, grant: &str| {
+        let mut options = BuildOptions {
+            enabled_contributions: Some([Key::new("provider", enable)].into()),
+            component_placements: [(Key::new("provider", place), "target".into())].into(),
+            ..Default::default()
+        };
+        support::grant(
+            &mut options,
+            Key::new("provider", enable),
+            [Footprint::Component(grant.into())],
+        );
+        Kernel::build_with_options("placement", [snapshot.clone()], options)
+    };
+    let kernel = build("movable", "movable", "target").unwrap();
+    assert!(kernel.compiled().inspect("target").is_ok());
+    assert!(kernel.compiled().inspect("movable").is_err());
+    assert!(build("movable", "movable", "movable").is_err());
+    assert!(
+        matches!(build("movable", "prepared", "target"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::UnknownOffer { .. }))
+    );
+    assert!(
+        matches!(build("prepared", "prepared", "target"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::FixedPlacement { .. }))
+    );
+}

@@ -50,14 +50,14 @@ impl Process for DeferredTool {
     }
 }
 
-fn session(started: Sender<()>) -> Session {
+fn memory_history() -> Conversation {
     let registry = Registry::new();
     registry.mount_memory("history").unwrap();
     let address = Address::parse("store://history/turns").unwrap();
     registry
         .register(&address, ConversationCodec.schema())
         .unwrap();
-    let history = Conversation::new(
+    Conversation::new(
         registry.session([Grant::new(
             Scope::Dataset(address.clone()),
             [Operation::Read, Operation::Write],
@@ -65,7 +65,11 @@ fn session(started: Sender<()>) -> Session {
         address,
         8,
         128 * 1024,
-    );
+    )
+}
+
+fn session(started: Sender<()>) -> Session {
+    let history = memory_history();
     let tool = Tool::from_component(
         ToolDescriptor {
             name: "deferred".into(),
@@ -87,11 +91,13 @@ fn session(started: Sender<()>) -> Session {
             tool_by_prompt: [("wait".into(), "deferred".into())].into(),
             ..Default::default()
         },
-        Environment::new().with_plugin(
-            "external",
-            tool,
-            BTreeMap::from([("deferred".into(), ValidatedResourceSet::default())]),
-        ),
+        Environment::new()
+            .place_tool("deferred", "deferred")
+            .with_plugin(
+                "external",
+                tool,
+                BTreeMap::from([("deferred".into(), ValidatedResourceSet::default())]),
+            ),
         BTreeMap::new(),
         Composition {
             extensions: vec![history.extension(), extension()],
@@ -99,7 +105,7 @@ fn session(started: Sender<()>) -> Session {
         },
     )
     .unwrap();
-    Session::new(host, history)
+    Session::new(host, history, Default::default())
 }
 
 fn prompt() -> PromptRequest {
@@ -158,7 +164,7 @@ fn native_conversation_waits_for_the_same_external_tool() {
     });
     let response = session
         .history
-        .run_turn(&generation, "wait".into(), 256, |_| {});
+        .run_turn(&generation, "wait".into(), Default::default(), |_| {});
     assert!(notifier.join().unwrap());
     response.unwrap();
     assert_eq!(
@@ -235,4 +241,170 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     assert!(notifier.join().unwrap());
     assert_eq!(response.unwrap().stop_reason, StopReason::EndTurn);
     assert_eq!(session.history.load().unwrap().len(), 1);
+}
+
+#[derive(Clone)]
+struct Fragmented {
+    chunk: String,
+    count: usize,
+}
+impl phenix_agent::model::ModelBackend for Fragmented {
+    fn respond(
+        &mut self,
+        _: phenix_agent::ModelInput,
+        _: &phenix_agent::model::ModelProfile,
+        _: &phenix_agent::model::context::ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
+    ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
+        use phenix_agent::model::ModelOutput;
+        let chunk = self.chunk.clone();
+        Ok(Box::new(
+            (0..self.count)
+                .map(move |_| Ok(ModelOutput::Delta(chunk.clone())))
+                .chain(std::iter::once(Ok(ModelOutput::Complete))),
+        ))
+    }
+}
+
+fn streaming(model: Fragmented, observe: bool, limits: TurnLimits) -> Session {
+    use phenix_agent::{
+        diagnostics::Diagnostics,
+        model::{Model, ModelProfile},
+    };
+    let history = memory_history();
+    let mut extensions = vec![history.extension(), extension()];
+    if observe {
+        let logger = Diagnostics::new("log", |_| {});
+        let policy = logger.clone();
+        extensions.push(Extension::new("log", logger, move |options, model| {
+            policy.configure(options, "log", model.offer.clone(), &model.path);
+            Ok(())
+        }));
+    }
+    let host = harness::compose(
+        |context| {
+            Model::new(
+                "stream",
+                ModelProfile::new("fixture", "stream"),
+                context.clone(),
+                move || model.clone(),
+            )
+        },
+        Environment::new(),
+        BTreeMap::new(),
+        Composition {
+            extensions,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    Session::new(host, history, limits)
+}
+
+#[test]
+fn same_output_settles_across_chunking_observers_and_both_frontends() {
+    // At over 4,096 deltas this exceeded the old job ceiling even without an observer.
+    let output = "x".repeat(6000);
+    let limits = TurnLimits {
+        max_output_bytes: output.len(),
+        ..Default::default()
+    };
+    for observe in [false, true] {
+        for (size, count) in [(output.as_str(), 1), ("x", 6000)] {
+            let mut session = streaming(
+                Fragmented {
+                    chunk: size.into(),
+                    count,
+                },
+                observe,
+                limits,
+            );
+            let mut native_text = String::new();
+            session
+                .history
+                .run_turn(
+                    &session.host.active().unwrap(),
+                    "native".into(),
+                    limits,
+                    |e| {
+                        if let AgentEvent::Delta(text) = e {
+                            native_text.push_str(text);
+                        }
+                    },
+                )
+                .unwrap();
+            assert_eq!(native_text, output);
+            let mut acp_text = String::new();
+            let response = session
+                .prompt(
+                    prompt(),
+                    &mut JobWorker::new().unwrap(),
+                    || false,
+                    |notice| {
+                        if let SessionUpdate::AgentMessageChunk(chunk) = notice.update
+                            && let ContentBlock::Text(text) = chunk.content
+                        {
+                            acp_text.push_str(&text.text);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(response.stop_reason, StopReason::EndTurn);
+            assert_eq!(acp_text, output);
+            let records = session.history.load().unwrap();
+            assert_eq!(records.len(), 2);
+            assert!(records.iter().all(|record| record.assistant == output));
+        }
+    }
+}
+
+#[test]
+fn byte_and_stalled_work_limits_remain_effective_with_observers() {
+    for (model, limit, cause) in [
+        (
+            Fragmented {
+                chunk: "é".into(),
+                count: 2,
+            },
+            TurnLimits {
+                max_output_bytes: 3,
+                ..Default::default()
+            },
+            TurnLimitExceeded::OutputBytes,
+        ),
+        (
+            Fragmented {
+                chunk: "".into(),
+                count: 500,
+            },
+            TurnLimits {
+                max_jobs_without_progress: 24,
+                ..Default::default()
+            },
+            TurnLimitExceeded::JobsWithoutProgress,
+        ),
+    ] {
+        let mut session = streaming(model, true, limit);
+        let failure = session
+            .history
+            .run_turn(
+                &session.host.active().unwrap(),
+                "native".into(),
+                limit,
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(failure.downcast_ref::<TurnLimitExceeded>(), Some(&cause));
+        let failure = session
+            .prompt(
+                prompt(),
+                &mut JobWorker::new().unwrap(),
+                || false,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(format!("{failure:?}").contains(&cause.to_string()));
+        assert!(session.history.load().unwrap().is_empty());
+    }
 }

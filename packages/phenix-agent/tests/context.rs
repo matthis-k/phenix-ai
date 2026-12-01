@@ -97,9 +97,12 @@ fn dump(
     }
     let generation = host.active().unwrap();
     let mut events = Vec::new();
-    run_turn(&generation, "inspect context".into(), 256, |event| {
-        events.push(event.clone())
-    })
+    run_turn(
+        &generation,
+        "inspect context".into(),
+        Default::default(),
+        |event| events.push(event.clone()),
+    )
     .unwrap();
     let deltas: Vec<_> = events
         .iter()

@@ -86,7 +86,7 @@ fn fixture(advanced: bool, denied: bool) -> KernelHost {
 fn turn(host: &KernelHost, prompt: &str) -> Vec<AgentEvent> {
     let generation = host.active().unwrap();
     let mut events = Vec::new();
-    run_turn(&generation, prompt.into(), 256, |event| {
+    run_turn(&generation, prompt.into(), Default::default(), |event| {
         events.push(event.clone())
     })
     .unwrap();
@@ -130,8 +130,30 @@ fn missing_capability_is_a_domain_failure_and_budget_cleanup_allows_reuse() {
     }));
     let host = fixture(false, false);
     let generation = host.active().unwrap();
-    assert!(run_turn(&generation, "source".into(), 0, |_| {}).is_err());
-    assert!(run_turn(&generation, "source".into(), 1, |_| {}).is_err());
+    assert!(
+        run_turn(
+            &generation,
+            "source".into(),
+            phenix_agent::frontend::TurnLimits {
+                max_jobs: Some(0),
+                ..Default::default()
+            },
+            |_| {}
+        )
+        .is_err()
+    );
+    assert!(
+        run_turn(
+            &generation,
+            "source".into(),
+            phenix_agent::frontend::TurnLimits {
+                max_jobs: Some(1),
+                ..Default::default()
+            },
+            |_| {}
+        )
+        .is_err()
+    );
     assert!(
         turn(&host, "source").contains(&AgentEvent::Delta(include_str!("../Cargo.toml").into()))
     );

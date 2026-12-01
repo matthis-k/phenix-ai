@@ -260,7 +260,11 @@ impl Conversation {
         Ok(())
     }
 
-    pub(super) fn start_attempt(&self, prompt: String) -> Result<Arc<Active>> {
+    pub(super) fn start_attempt(
+        &self,
+        prompt: String,
+        max_tool_calls: usize,
+    ) -> Result<Arc<Active>> {
         let mut slot = self.active.lock().map_err(|_| Error::Poisoned)?;
         if slot.upgrade().is_some() {
             return Err(invalid("conversation driver is still active"));
@@ -292,6 +296,7 @@ impl Conversation {
             conversation: self.clone(),
             index,
             closed: AtomicBool::new(false),
+            max_tool_calls,
             state: Mutex::new(State {
                 record,
                 revision,
@@ -316,6 +321,7 @@ pub(super) struct Active {
     index: usize,
     state: Mutex<State>,
     closed: AtomicBool,
+    max_tool_calls: usize,
 }
 struct State {
     record: TurnAttempt,
@@ -349,8 +355,16 @@ impl Active {
         state.bytes = bytes;
         Ok(())
     }
-    pub(super) fn dispatch(&self, call: &ToolCall) -> Result<()> {
-        let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
+    pub(super) fn dispatch(
+        &self,
+        call: &ToolCall,
+    ) -> std::result::Result<(), phenix_graph::Failure> {
+        let write_error =
+            |error| phenix_graph::Failure::external("could not persist tool intent", error);
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| write_error(Error::Poisoned))?;
         if self.closed.load(Ordering::Acquire)
             || state
                 .record
@@ -358,7 +372,13 @@ impl Active {
                 .last()
                 .is_some_and(|tool| tool.outcome.is_none())
         {
-            return Err(invalid("tool dispatch without an available journal slot"));
+            return Err(phenix_graph::Failure::application_message(
+                "tool dispatch without an available journal slot",
+            ));
+        }
+        if state.record.tools.len() >= self.max_tool_calls {
+            let limit = crate::frontend::TurnLimitExceeded::ToolCalls;
+            return Err(phenix_graph::Failure::external(limit.to_string(), limit));
         }
         let position = state.record.assistant.len() as u64;
         state.record.review = None;
@@ -367,7 +387,7 @@ impl Active {
             call: call.clone(),
             outcome: None,
         });
-        self.save(&mut state)
+        self.save(&mut state).map_err(write_error)
     }
     pub(super) fn feedback(&self, result: &crate::ToolResult) -> Result<()> {
         let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;

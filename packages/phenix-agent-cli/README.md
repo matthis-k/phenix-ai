@@ -31,6 +31,19 @@ according to the configured API account, not a ChatGPT subscription.
 The terminal frontend remains synchronous. The independent ACP frontend uses
 the same native turn and conversation contracts, not terminal text parsing.
 
+### Turn limits
+
+Both frontends accept host limits before the command. For example,
+`phenix-agent --max-tool-calls=8 --max-output-bytes=65536 acp-fake local`
+allows eight tool calls and 64 KiB of assistant text per turn. Set
+`--max-tool-calls=0` for text-only turns.
+
+The defaults allow 2 MiB of text, 64 tool calls and 4,096 consecutive jobs
+without a nonempty text delta or tool request. Configure the last limit with
+`--max-jobs-without-progress=N`. Use `--max-jobs=N` to impose a total job
+ceiling as well. A new turn receives a fresh budget. Provider and conversation
+storage limits still apply.
+
 ### Credential sources
 
 Select exactly one source for either frontend:

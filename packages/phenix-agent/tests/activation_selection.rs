@@ -69,7 +69,7 @@ fn tool_subset_executes_in_both_profiles_without_spawning_siblings() {
         let generation = host.active().unwrap();
         assert!(generation.compiled().inspect("unused").is_err());
         let mut answer = String::new();
-        run_turn(&generation, "hello".into(), 256, |event| {
+        run_turn(&generation, "hello".into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }
@@ -132,4 +132,113 @@ fn explicit_model_offer_selects_its_producer_without_preparing_siblings() {
     assert!(generation.compiled().inspect("model-small").is_ok());
     assert!(generation.compiled().inspect("model-large").is_err());
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
+}
+
+/// The plugin knows neither its deployment path nor the environment names.
+struct Location;
+impl PluginInstance for Location {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
+        Tool::with_resource("label", "location", |location: &String, _: String| {
+            Ok(location.clone())
+        })
+        .register(registrar)
+    }
+}
+fn location(owner: &str, value: Option<&str>) -> Environment {
+    let grants = value.map_or_else(ValidatedResourceSet::default, |value| {
+        ValidatedResourceSet::try_new(vec![phenix_graph::ResourceGrant::new(
+            "location",
+            value.to_owned(),
+        )])
+        .unwrap()
+    });
+    Environment::new().with_plugin(owner, Location, [("label".into(), grants)].into())
+}
+
+#[test]
+fn independent_tool_instances_keep_their_origins_and_exact_environment_resources() {
+    let host = harness::compose(
+        |_| MockModel {
+            tool_by_prompt: ["here", "there", "denied"]
+                .map(|p| (p.into(), "label".into()))
+                .into(),
+            environment_by_prompt: [
+                ("there".into(), "remote".into()),
+                ("denied".into(), "empty".into()),
+            ]
+            .into(),
+            ..Default::default()
+        },
+        location("workstation", Some("desk")).place_tool("label", "desk-label"),
+        [
+            ("remote".into(), location("server", Some("rack"))),
+            ("empty".into(), location("empty-server", None)),
+        ]
+        .into(),
+        Composition::default(),
+    )
+    .unwrap();
+    let generation = host.active().unwrap();
+    for (owner, path) in [
+        ("workstation", "desk-label"),
+        ("server", "tool-6-remote-label"),
+        ("empty-server", "tool-5-empty-label"),
+    ] {
+        let snapshot = host
+            .plugins()
+            .snapshots()
+            .find(|snapshot| snapshot.name() == owner)
+            .unwrap();
+        let root = phenix_graph::GraphOrigin::from_root(snapshot.revision_identity().clone());
+        assert!(
+            generation
+                .compiled()
+                .inspect(path)
+                .unwrap()
+                .origin
+                .as_ref()
+                .unwrap()
+                .belongs_to(&root)
+        );
+    }
+    for (prompt, expected) in [
+        ("here", "mock: desk"),
+        ("there", "mock: rack"),
+        ("denied", "mock: tool failed:"),
+    ] {
+        let mut answer = String::new();
+        run_turn(&generation, prompt.into(), Default::default(), |event| {
+            if let AgentEvent::Delta(text) = event {
+                answer.push_str(text);
+            }
+        })
+        .unwrap();
+        assert!(answer.starts_with(expected), "{answer}");
+    }
+}
+
+#[test]
+fn unknown_and_colliding_host_placements_fail_before_execution() {
+    for (local, remote, expected) in [
+        (
+            location("a", None).place_tool("absent", "new"),
+            location("b", None),
+            "unselected tool",
+        ),
+        (
+            location("a", None).place_tool("label", "same"),
+            location("b", None).place_tool("label", "same"),
+            "duplicate tool placement",
+        ),
+    ] {
+        let error = harness::compose(
+            |_| MockModel::default(),
+            local,
+            [("remote".into(), remote)].into(),
+            Composition::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }

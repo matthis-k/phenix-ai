@@ -209,3 +209,33 @@ fn acp_read_fixture_uses_real_granted_file_and_denies_missing_alias() {
     drop(client);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn launcher_turn_limits_reach_ordinary_acp_sessions() {
+    let mut client = Client::with_args(&["--max-tool-calls=0", "acp-fake", "local"]);
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let (response, notices) = client.request(
+        3,
+        "session/prompt",
+        json!({
+            "sessionId": new["result"]["sessionId"], "prompt": [{"type":"text", "text":"ab"}]
+        }),
+    );
+    assert!(
+        response["error"]
+            .to_string()
+            .contains("turn tool call limit exceeded"),
+        "{response}"
+    );
+    assert!(
+        notices
+            .iter()
+            .all(|notice| notice["update"]["sessionUpdate"] != "tool_call")
+    );
+}
