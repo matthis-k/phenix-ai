@@ -1,6 +1,6 @@
 //! Trusted provider HTTP transport, independent of agent and provider wire
-//! formats. TLS verification, no redirects/proxies, bounded transfer time
-//! and bytes, and cooperative cancellation. Callbacks may impose tighter
+//! formats. TLS verification, no redirects/proxies, optional transfer time
+//! and byte limits, and cooperative cancellation. Callbacks may impose tighter
 //! bounds, but must return; this cannot preempt arbitrary callback code.
 use curl::easy::{Easy2, Handler, List, WriteError};
 use std::{fmt, time::Duration};
@@ -10,8 +10,8 @@ pub struct Request<'a> {
     pub body: &'a [u8],
     /// Trusted adapter headers, including any authorization. Never log them.
     pub headers: &'a [&'a str],
-    pub timeout: Duration,
-    pub response_bytes: usize,
+    pub timeout: Option<Duration>,
+    pub response_bytes: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -42,7 +42,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
 struct Transfer<C, W, E> {
     cancelled: C,
     receive: W,
-    remaining: usize,
+    remaining: Option<usize>,
     failure: Option<Error<E>>,
     status: u32,
     sse: bool,
@@ -85,11 +85,13 @@ where
             self.failure = Some(Error::ContentType);
             return Ok(0);
         }
-        let Some(remaining) = self.remaining.checked_sub(bytes.len()) else {
-            self.failure = Some(Error::Limit);
-            return Ok(0);
-        };
-        self.remaining = remaining;
+        if let Some(left) = &mut self.remaining {
+            let Some(remaining) = left.checked_sub(bytes.len()) else {
+                self.failure = Some(Error::Limit);
+                return Ok(0);
+            };
+            *left = remaining;
+        }
         match (self.receive)(bytes) {
             Ok(()) => Ok(bytes.len()),
             Err(error) => {
@@ -113,7 +115,8 @@ pub fn post<E>(
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
-    if request.timeout.is_zero() || request.response_bytes == 0 {
+    if request.timeout.is_some_and(|timeout| timeout.is_zero()) || request.response_bytes == Some(0)
+    {
         return Err(Error::Configuration);
     }
     if cancelled() {
@@ -136,8 +139,10 @@ pub fn post<E>(
         handle.signal(false)?;
         handle.ssl_verify_peer(true)?;
         handle.ssl_verify_host(true)?;
-        handle.connect_timeout(request.timeout)?;
-        handle.timeout(request.timeout)?;
+        if let Some(timeout) = request.timeout {
+            handle.connect_timeout(timeout)?;
+            handle.timeout(timeout)?;
+        }
         handle.progress(true)?;
         let mut headers = List::new();
         headers.append("Content-Type: application/json")?;
@@ -179,8 +184,8 @@ mod tests {
                 endpoint: "https://example.invalid",
                 body: b"{}",
                 headers: &[],
-                timeout: Duration::from_secs(1),
-                response_bytes: 128,
+                timeout: Some(Duration::from_secs(1)),
+                response_bytes: Some(128),
             },
             || true,
             |_| -> Result<(), ()> { panic!("cancelled transport invoked consumer") },

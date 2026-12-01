@@ -10,8 +10,8 @@ use phenix_agent::{
     tools::Tool,
 };
 mod credentials;
+mod options;
 mod recovery;
-mod turn_limits;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
 use phenix_provider_openai::{ChatEndpoint, Limits};
@@ -39,7 +39,7 @@ fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    Ok(Conversation::new(session, address, 128, 2 * 1024 * 1024))
+    Ok(Conversation::new(session, address, None, None))
 }
 
 fn fixture_tools() -> Environment {
@@ -393,6 +393,7 @@ fn chat_host(
     credential_source: &str,
     files: &LocalFiles,
     composition: Composition,
+    provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let credentials = credentials::source(credential_source)?;
     let environment = files.environment()?;
@@ -405,7 +406,7 @@ fn chat_host(
                 conversation.context(context.clone()),
                 credentials,
                 codecs,
-                Limits::default(),
+                provider_limits,
             )
             .map_err(|error| io::Error::other(error.to_string()).into())
         },
@@ -493,7 +494,7 @@ fn run_acp_chat(
     model: &str,
     credential_source: &str,
     files: LocalFiles,
-    limits: TurnLimits,
+    options: &options::RunOptions,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
     if model.trim().is_empty() {
@@ -512,11 +513,12 @@ fn run_acp_chat(
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
+            options.provider,
         )?;
         Ok(phenix_frontend_acp::Session::new(
             host,
             conversation,
-            limits,
+            options.turn,
         ))
     })
 }
@@ -528,7 +530,7 @@ fn run_acp_chat(
     _: &str,
     _: &str,
     _: LocalFiles,
-    _: TurnLimits,
+    _: &options::RunOptions,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
@@ -557,7 +559,8 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return credentials::manage(action, slot);
     }
-    let (limits, args) = turn_limits::parse(args)?;
+    let (options, args) = options::parse(args)?;
+    let limits = options.turn;
     if let [frontend, profile] = args
         && frontend == "acp-fake"
     {
@@ -590,7 +593,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             model,
             credential_source,
             LocalFiles::parse(grants)?,
-            limits,
+            &options,
         );
     }
     let (backend, profile, path) = match args {
@@ -639,6 +642,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             &args[4],
             &LocalFiles::parse(&args[5..])?,
             composition,
+            options.provider,
         )?
     };
     let generation = host
@@ -672,7 +676,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
-        println!("{USAGE}\n\n{}", turn_limits::HELP);
+        println!("{USAGE}\n\n{}", options::HELP);
         return std::process::ExitCode::SUCCESS;
     }
     match run(&args) {

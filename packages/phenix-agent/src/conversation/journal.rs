@@ -97,7 +97,10 @@ fn invalid(message: &str) -> Error {
 
 impl Conversation {
     fn validate_attempt(&self, record: &TurnAttempt) -> Result<()> {
-        if record.encode().len() > self.max_turn_bytes {
+        if self
+            .max_turn_bytes
+            .is_some_and(|max| record.encode().len() > max)
+        {
             return Err(invalid("conversation turn exceeds byte limit"));
         }
         if record.complete && record.review.is_some() {
@@ -120,7 +123,7 @@ impl Conversation {
 
     fn records(&self) -> Result<Vec<Revisioned<TurnAttempt>>> {
         let mut records = Vec::new();
-        for index in 0..self.max_turns {
+        for index in 0..self.max_turns.unwrap_or(usize::MAX) {
             let Some(record) = self.session.get_revisioned(
                 &self.address,
                 &index.to_string(),
@@ -193,7 +196,10 @@ impl Conversation {
     /// The host must retire the old driver and account for outstanding native
     /// effects first. This is acknowledgement, not cancellation or fencing.
     pub fn acknowledge(&self, recovery: &Recovery, note: String) -> Result<()> {
-        if note.trim().is_empty() || note.len() > 4096 || recovery.index >= self.max_turns {
+        if note.trim().is_empty()
+            || note.len() > 4096
+            || self.max_turns.is_some_and(|max| recovery.index >= max)
+        {
             return Err(invalid("invalid recovery acknowledgement"));
         }
         if self
@@ -231,7 +237,7 @@ impl Conversation {
 
     pub fn append(&self, index: usize, turn: &TurnRecord) -> Result<()> {
         self.require_recovered()?;
-        if index != self.records()?.len() || index >= self.max_turns {
+        if index != self.records()?.len() || self.max_turns.is_some_and(|max| index >= max) {
             return Err(invalid("conversation append index unavailable"));
         }
         let record = TurnAttempt {
@@ -263,7 +269,7 @@ impl Conversation {
     pub(super) fn start_attempt(
         &self,
         prompt: String,
-        max_tool_calls: usize,
+        max_tool_calls: Option<usize>,
     ) -> Result<Arc<Active>> {
         let mut slot = self.active.lock().map_err(|_| Error::Poisoned)?;
         if slot.upgrade().is_some() {
@@ -271,7 +277,7 @@ impl Conversation {
         }
         self.require_recovered()?;
         let index = self.records()?.len();
-        if index >= self.max_turns {
+        if self.max_turns.is_some_and(|max| index >= max) {
             return Err(invalid("conversation capacity exhausted"));
         }
         let record = TurnAttempt {
@@ -321,7 +327,7 @@ pub(super) struct Active {
     index: usize,
     state: Mutex<State>,
     closed: AtomicBool,
-    max_tool_calls: usize,
+    max_tool_calls: Option<usize>,
 }
 struct State {
     record: TurnAttempt,
@@ -348,7 +354,11 @@ impl Active {
             return Err(invalid("conversation turn is closed"));
         }
         let bytes = state.bytes.saturating_add(text.len());
-        if bytes > self.conversation.max_turn_bytes {
+        if self
+            .conversation
+            .max_turn_bytes
+            .is_some_and(|max| bytes > max)
+        {
             return Err(invalid("conversation turn exceeds byte limit"));
         }
         state.record.assistant.push_str(text);
@@ -376,7 +386,10 @@ impl Active {
                 "tool dispatch without an available journal slot",
             ));
         }
-        if state.record.tools.len() >= self.max_tool_calls {
+        if self
+            .max_tool_calls
+            .is_some_and(|max| state.record.tools.len() >= max)
+        {
             let limit = crate::frontend::TurnLimitExceeded::ToolCalls;
             return Err(phenix_graph::Failure::external(limit.to_string(), limit));
         }

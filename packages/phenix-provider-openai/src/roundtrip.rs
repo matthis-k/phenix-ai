@@ -176,7 +176,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                         endpoint: endpoint.clone(),
                         credentials: credentials.clone(),
                         limits: Limits {
-                            timeout: Duration::from_secs(5),
+                            timeout: Some(Duration::from_secs(5)),
                             ..Default::default()
                         },
                         codecs: codecs.clone(),
@@ -257,7 +257,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                     endpoint: endpoint.clone(),
                     credentials: credentials.clone(),
                     limits: Limits {
-                        timeout: Duration::from_secs(30),
+                        timeout: Some(Duration::from_secs(30)),
                         ..Default::default()
                     },
                     codecs: Codecs::new(),

@@ -24,7 +24,7 @@ fn provision(path: &Path) -> Conversation {
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    Conversation::new(session, address, 8, 128 * 1024)
+    Conversation::new(session, address, Some(8), Some(128 * 1024))
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn read_only_grant_does_not_allow_appending_history() {
         Scope::Dataset(address.clone()),
         [Operation::Read],
     )]);
-    let history = Conversation::new(session, address, 8, 1024);
+    let history = Conversation::new(session, address, Some(8), Some(1024));
     assert!(history.load().unwrap().is_empty());
     let record = TurnRecord {
         prompt: "question".into(),
@@ -162,8 +162,8 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
                 [Operation::Read, Operation::Write],
             )]),
             address,
-            8,
-            128 * 1024,
+            Some(8),
+            Some(128 * 1024),
         );
         let tools = || {
             Environment::new().with_tool(Tool::new("number", |_: i64| {
@@ -227,7 +227,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    let history = Conversation::new(session, address, 8, 128 * 1024);
+    let history = Conversation::new(session, address, Some(8), Some(128 * 1024));
     for advanced in [false, true] {
         let environment = if advanced { "reference" } else { "local" };
         let tools = || {
@@ -299,7 +299,7 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    let history = Conversation::new(session, address, 8, 128 * 1024);
+    let history = Conversation::new(session, address, Some(8), Some(128 * 1024));
     for advanced in [false, true] {
         let environment = if advanced { "reference" } else { "local" };
         let tools = || {

@@ -137,7 +137,6 @@ impl Drop for Stream {
 struct Decoder {
     parser: sse_parse::SseParser,
     utf8_tail: Vec<u8>,
-    remaining: usize,
     stopped: bool,
     call: Option<WireCall>,
     text: String,
@@ -150,7 +149,6 @@ impl Decoder {
         Self {
             parser: sse_parse::SseParser::new().max_buffer(limit),
             utf8_tail: Vec::new(),
-            remaining: limit,
             stopped: false,
             call: None,
             text: String::new(),
@@ -164,10 +162,6 @@ impl Decoder {
         bytes: &[u8],
         mut emit: impl FnMut(String) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len())
-            .ok_or_else(|| fail("OpenAI response exceeds byte limit"))?;
         let mut candidate = std::mem::take(&mut self.utf8_tail);
         candidate.extend_from_slice(bytes);
         if let Err(error) = std::str::from_utf8(&candidate) {
@@ -317,7 +311,7 @@ fn run(
     cancelled: Arc<AtomicBool>,
     activation: Option<Cancellation>,
 ) -> Result<Completed, Failure> {
-    let mut decoder = Decoder::new(limits.response_bytes);
+    let mut decoder = Decoder::new(1024 * 1024);
     let authorization = Zeroizing::new(format!("Authorization: Bearer {key}"));
     post(
         Request {
@@ -437,7 +431,7 @@ mod tests {
             Arc::new(Zeroizing::new("fixture-key".into())),
             b"{}".to_vec(),
             Limits {
-                timeout: Duration::from_secs(5),
+                timeout: Some(Duration::from_secs(5)),
                 ..Default::default()
             },
             Arc::new(Exchange::default()),

@@ -38,11 +38,16 @@ Both frontends accept host limits before the command. For example,
 allows eight tool calls and 64 KiB of assistant text per turn. Set
 `--max-tool-calls=0` for text-only turns.
 
-The defaults allow 2 MiB of text, 64 tool calls and 4,096 consecutive jobs
-without a nonempty text delta or tool request. Configure the last limit with
-`--max-jobs-without-progress=N`. Use `--max-jobs=N` to impose a total job
-ceiling as well. A new turn receives a fresh budget. Provider and conversation
-storage limits still apply.
+All four turn limits are off by default. Each flag enables only its own limit.
+Use `--max-jobs-without-progress=N` to cap consecutive jobs between nonempty
+text deltas or tool requests, and `--max-jobs=N` for an absolute job ceiling.
+Zero is an active turn limit. A new turn receives a fresh budget. The launcher
+applies no default ceiling to the number or size of journaled turns.
+
+For a real provider, independently enable a positive completion-token ceiling,
+request or response byte budget, or transfer deadline with `--provider-max-tokens=N`,
+`--provider-request-bytes=N`, `--provider-response-bytes=N`, or
+`--provider-timeout-seconds=N`. Individual SSE frames are bounded to 1 MiB.
 
 ### Credential sources
 

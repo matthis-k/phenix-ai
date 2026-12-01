@@ -61,7 +61,7 @@ fn recovery_cli_inspects_and_conditionally_acknowledges_without_replaying() {
             &ConversationCodec,
         )
         .unwrap();
-    let history = Conversation::new(session, address, 128, 2 * 1024 * 1024);
+    let history = Conversation::new(session, address, Some(128), Some(2 * 1024 * 1024));
     let database = path.to_str().unwrap();
     let binary = env!("CARGO_BIN_EXE_phenix-agent");
     let listed = Command::new(binary)

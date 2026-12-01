@@ -74,7 +74,7 @@ Start with executable mocks. Exercise real contribution selection, nested extens
 - Basic harness: accept requests, invoke a model, stream output, dispatch tools, return tool results to the model, and observe completion. Compose the agent loop as a network rather than an opaque process.
 - Advanced harness: extend the same contracts with tool environment selection, state, context, observers, and additional flows. Neither preset has privileged runtime access.
 - Agent Client Protocol (ACP): make it an optional plugin for both harnesses. Translate incoming protocol events into authorized graph inputs and observe outgoing graph events. Keep protocol handling outside the scheduler.
-- Native and ACP frontends use the same host turn limits. Count output bytes and tool rounds independently of stream fragmentation. Bound work between model progress and allow the host to set a total job ceiling explicitly. Enforce the durable tool limit before recording and forwarding a new intent.
+- Native and ACP frontends use the same host turn limits. Output bytes, tool calls, consecutive jobs without model progress, and total jobs are independently opt-in. A host that enables a tool limit enforces it before recording and forwarding a new intent. Count output bytes independently of stream fragmentation.
 
 Keep provider selection, credentials, and durable application state outside Graph.
 

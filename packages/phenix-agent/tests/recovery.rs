@@ -30,7 +30,7 @@ fn conversation(registry: Registry) -> Conversation {
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    Conversation::new(session, address, 16, 128 * 1024)
+    Conversation::new(session, address, Some(16), Some(128 * 1024))
 }
 fn provision(path: &Path) -> Conversation {
     let registry = Registry::new();
@@ -606,7 +606,7 @@ fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
     )
     .unwrap();
     let limits = phenix_agent::frontend::TurnLimits {
-        max_tool_calls: 1,
+        max_tool_calls: Some(1),
         ..Default::default()
     };
     let error = history

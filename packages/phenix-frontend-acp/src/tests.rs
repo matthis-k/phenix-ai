@@ -63,8 +63,8 @@ fn memory_history() -> Conversation {
             [Operation::Read, Operation::Write],
         )]),
         address,
-        8,
-        128 * 1024,
+        None,
+        None,
     )
 }
 
@@ -310,7 +310,7 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
     // At over 4,096 deltas this exceeded the old job ceiling even without an observer.
     let output = "x".repeat(6000);
     let limits = TurnLimits {
-        max_output_bytes: output.len(),
+        max_output_bytes: Some(output.len()),
         ..Default::default()
     };
     for observe in [false, true] {
@@ -372,7 +372,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
                 count: 2,
             },
             TurnLimits {
-                max_output_bytes: 3,
+                max_output_bytes: Some(3),
                 ..Default::default()
             },
             TurnLimitExceeded::OutputBytes,
@@ -383,7 +383,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
                 count: 500,
             },
             TurnLimits {
-                max_jobs_without_progress: 24,
+                max_jobs_without_progress: Some(24),
                 ..Default::default()
             },
             TurnLimitExceeded::JobsWithoutProgress,
@@ -455,5 +455,32 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
             error.data.as_ref().and_then(|data| data.as_str()),
             Some(expected)
         );
+    }
+}
+
+#[test]
+fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
+    for chunk in [
+        Fragmented {
+            chunk: "x".repeat(2 * 1024 * 1024 + 1),
+            count: 1,
+        },
+        Fragmented {
+            chunk: String::new(),
+            count: 4_100,
+        },
+    ] {
+        let expected = chunk.chunk.len() * chunk.count;
+        let mut session = streaming(chunk, false, TurnLimits::default());
+        let answer = session
+            .prompt(
+                prompt(),
+                &mut JobWorker::new().unwrap(),
+                || false,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(answer.stop_reason, StopReason::EndTurn);
+        assert_eq!(session.history.load().unwrap()[0].assistant.len(), expected);
     }
 }

@@ -74,23 +74,13 @@ impl ChatEndpoint {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Optional host policy for a provider exchange. Unset fields omit the host ceiling.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Limits {
-    pub request_bytes: usize,
-    pub response_bytes: usize,
-    pub completion_tokens: u32,
-    pub timeout: Duration,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            request_bytes: 1024 * 1024,
-            response_bytes: 1024 * 1024,
-            completion_tokens: 4096,
-            timeout: Duration::from_secs(60),
-        }
-    }
+    pub request_bytes: Option<usize>,
+    pub response_bytes: Option<usize>,
+    pub completion_tokens: Option<u32>,
+    pub timeout: Option<Duration>,
 }
 
 /// The host supplies an exact model and bound credential source. Construction
@@ -124,10 +114,10 @@ pub fn chat_provider(
 ) -> Result<Model, Failure> {
     let model = model.into();
     if model.trim().is_empty()
-        || limits.request_bytes == 0
-        || limits.response_bytes == 0
-        || limits.completion_tokens == 0
-        || limits.timeout.is_zero()
+        || limits.request_bytes == Some(0)
+        || limits.response_bytes == Some(0)
+        || limits.completion_tokens == Some(0)
+        || limits.timeout.is_some_and(|timeout| timeout.is_zero())
     {
         return Err(fail("invalid OpenAI model configuration"));
     }
@@ -200,11 +190,13 @@ fn request(model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, F
     let mut body = json!({
         "model": model,
         "messages": turn.messages,
-        "max_completion_tokens": limits.completion_tokens,
         "stream": true,
         "stream_options": {"include_usage": true},
         "n": 1,
     });
+    if let Some(tokens) = limits.completion_tokens {
+        body["max_completion_tokens"] = json!(tokens);
+    }
     let declarations = turn.exchange.declarations();
     if !declarations.is_empty() {
         body["tools"] = json!(declarations);
@@ -212,7 +204,7 @@ fn request(model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, F
     }
     let bytes =
         serde_json::to_vec(&body).map_err(|_| fail("OpenAI request serialization failed"))?;
-    if bytes.len() > limits.request_bytes {
+    if limits.request_bytes.is_some_and(|max| bytes.len() > max) {
         return Err(fail("OpenAI request exceeds byte limit"));
     }
     Ok(bytes)
@@ -266,6 +258,20 @@ mod tests {
         let turn = tools::Turn::new("second", &context, &Codecs::new()).unwrap();
         let bytes = request("example", &turn, Limits::default()).unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body.get("max_completion_tokens").is_none());
+        let capped = request(
+            "example",
+            &turn,
+            Limits {
+                completion_tokens: Some(17),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&capped).unwrap()["max_completion_tokens"],
+            17
+        );
         assert_eq!(body["model"], "example");
         assert_eq!(body["messages"][0]["content"], "first");
         assert_eq!(body["messages"][1]["content"], "answer");
@@ -277,7 +283,7 @@ mod tests {
                 "example",
                 &turn,
                 Limits {
-                    request_bytes: 1,
+                    request_bytes: Some(1),
                     ..Default::default()
                 },
             )

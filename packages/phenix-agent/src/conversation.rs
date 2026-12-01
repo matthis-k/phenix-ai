@@ -174,16 +174,16 @@ fn journal_patch(feedback: &str, model: &str, history: Conversation) -> NetworkP
 pub struct Conversation {
     session: Session,
     address: Address,
-    max_turns: usize,
-    max_turn_bytes: usize,
+    max_turns: Option<usize>,
+    max_turn_bytes: Option<usize>,
     active: Arc<Mutex<Weak<journal::Active>>>,
 }
 impl Conversation {
     pub fn new(
         session: Session,
         address: Address,
-        max_turns: usize,
-        max_turn_bytes: usize,
+        max_turns: Option<usize>,
+        max_turn_bytes: Option<usize>,
     ) -> Self {
         Self {
             session,
