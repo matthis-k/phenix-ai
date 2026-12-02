@@ -3,13 +3,16 @@ use super::*;
 
 struct ContributionCatalog {
     definitions: BTreeMap<Key, ContributionHandle<ContractDefinition>>,
-    offers: BTreeMap<Key, ContributionHandle<NetworkOffer>>,
+    offers: BTreeMap<Key, NetworkOffer>,
     requirements: BTreeMap<Key, ContributionHandle<ContractRequirement>>,
     pending: BTreeMap<Key, ContributionHandle<RegisteredContribution>>,
 }
 
 // Keep registry validation separate from graph resolution and plugin callbacks.
-fn collect_catalog(snapshots: &[PluginSnapshot]) -> Result<ContributionCatalog, ResolutionError> {
+fn collect_catalog(
+    snapshots: &[PluginSnapshot],
+    options: &BuildOptions,
+) -> Result<ContributionCatalog, ResolutionError> {
     let mut owners = BTreeSet::new();
     for snapshot in snapshots {
         if snapshot.name().len() > phenix_graph::MAX_IDENTIFIER_BYTES {
@@ -62,6 +65,34 @@ fn collect_catalog(snapshots: &[PluginSnapshot]) -> Result<ContributionCatalog, 
             collect!(ContractRequirement, requirements);
             collect!(RegisteredContribution, pending);
         }
+    }
+    if let Some(active) = &options.enabled_contributions {
+        for key in active {
+            if !pending.contains_key(key) {
+                return Err(ConfigurationError::UnknownContribution {
+                    contribution: key.clone(),
+                }
+                .into());
+            }
+        }
+        pending.retain(|key, _| active.contains(key));
+        offers.retain(|_, offer| active.contains(&offer.producer));
+        requirements.retain(|_, requirement| active.contains(&requirement.consumer));
+    }
+    // Resolve each placement once. Imports, the component's static patch and
+    // final origin validation must all use the same path for this candidate.
+    let mut offers: BTreeMap<_, _> = offers
+        .into_iter()
+        .map(|(key, handle)| (key, (*handle).clone()))
+        .collect();
+    for (key, path) in &options.component_placements {
+        let offer = offers
+            .get_mut(key)
+            .ok_or_else(|| ConfigurationError::UnknownOffer { offer: key.clone() })?;
+        if !offer.placeable {
+            return Err(ConfigurationError::FixedPlacement { offer: key.clone() }.into());
+        }
+        offer.unit.clone_from(path);
     }
     let mut identities = BTreeMap::new();
     for (key, definition) in &definitions {
@@ -341,7 +372,7 @@ impl Kernel {
         let host_lease = options.execution.lease.take();
         let preparation_lease: Arc<dyn Send + Sync> =
             Arc::new((host_lease.clone(), snapshots.clone()));
-        let catalog = collect_catalog(&snapshots)?;
+        let catalog = collect_catalog(&snapshots, &options)?;
         let ResolvedImports {
             imports,
             dependencies,
@@ -390,6 +421,13 @@ impl Kernel {
         let empty_imports = BTreeMap::new();
         for (key, contribution) in keys.iter().zip(&leases) {
             let authority = options.composition.get(key).cloned().unwrap_or_default();
+            let static_patch = || match &contribution.body {
+                StaticBody::Patch(patch) => patch.clone(),
+                StaticBody::Component { offer, definition } => {
+                    let path = &offers[&Key::new(&key.owner, offer)].unit;
+                    NetworkPatch::new([phenix_graph::compose::Edit::add(path, definition.clone())])
+                }
+            };
             // A self-import may bind the immutable static payload, never a made-up
             // interface. The same host grants and origin checks govern this preview.
             let preview = if imports
@@ -413,7 +451,7 @@ impl Kernel {
                             authority.priority,
                             origins[key].clone(),
                             authority.grants.clone(),
-                            contribution.patch.clone(),
+                            static_patch(),
                         )],
                         &mut planning_used,
                     )
@@ -454,10 +492,7 @@ impl Kernel {
                 })?,
                 None => CandidateArtifacts::default(),
             };
-            let patch = owned
-                .patch
-                .take()
-                .unwrap_or_else(|| contribution.patch.clone());
+            let patch = owned.patch.take().unwrap_or_else(static_patch);
             artifacts.insert(key.clone(), owned);
             composer
                 .register_with_planning_usage(

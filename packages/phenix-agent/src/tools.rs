@@ -140,6 +140,7 @@ pub struct ToolDescriptor {
     pub name: String,
     pub description: String,
     pub arguments: Schema,
+    /// Successful output's native schema. Failure may have no output.
     pub result: Schema,
 }
 
@@ -190,12 +191,32 @@ impl Tool {
         R: ContractValue,
         C: Send + Sync + 'static,
     {
+        Self::with_resource_context(name, resource, move |capability, _, args| {
+            execute(capability, args)
+        })
+    }
+
+    /// Resource-backed tools that need cooperative activation cancellation or
+    /// other read-only execution context use the same tool registration.
+    pub fn with_resource_context<A, R, C>(
+        name: impl Into<String>,
+        resource: &'static str,
+        execute: impl Fn(&C, &phenix_graph::ProcessContext, A) -> Result<R, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self
+    where
+        A: ContractValue,
+        R: ContractValue,
+        C: Send + Sync + 'static,
+    {
         Self::contextual(
             name,
             || (),
             move |_, context, args| {
                 let capability = context.resource::<C>(resource).map_err(|e| e.to_string())?;
-                execute(capability, args)
+                execute(capability, context, args)
             },
         )
     }
@@ -229,7 +250,7 @@ impl Tool {
                         output: ToolValue::new(&output),
                     },
                     Err(reason) => ToolOutcome::Failed {
-                        output: String::new().into(),
+                        output: None,
                         reason,
                     },
                 };
@@ -302,6 +323,7 @@ pub struct SelectedTool {
     pub offer: Key,
     pub producer: Key,
     pub path: String,
+    pub placeable: bool,
     pub descriptor: Option<ToolDescriptor>,
 }
 
@@ -361,6 +383,7 @@ impl SelectedTool {
                             offer: offer.offer,
                             producer: offer.producer,
                             path: offer.path,
+                            placeable: offer.placeable,
                             descriptor,
                         },
                     )
@@ -433,7 +456,7 @@ pub(crate) fn named_router(
         tool_port,
         |invocation| {
             invocation.complete(ToolOutcome::Failed {
-                output: String::new().into(),
+                output: None,
                 reason: "tool unavailable".into(),
             })
         },

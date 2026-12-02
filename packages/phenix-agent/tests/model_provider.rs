@@ -38,9 +38,12 @@ fn real_executable_streams_in_both_profiles() {
         let host = fixture(advanced, 128);
         let generation = host.active().unwrap();
         let mut events = Vec::new();
-        run_turn(&generation, "first\nsecond\n".into(), 128, |event| {
-            events.push(event.clone())
-        })
+        run_turn(
+            &generation,
+            "first\nsecond\n".into(),
+            Default::default(),
+            |event| events.push(event.clone()),
+        )
         .unwrap();
         assert_eq!(
             events,
@@ -58,13 +61,16 @@ fn oversized_response_fails_and_next_turn_can_reuse_generation() {
     let host = fixture(false, 4);
     let generation = host.active().unwrap();
     let mut events = Vec::new();
-    let result = run_turn(&generation, "too long".into(), 128, |event| {
-        events.push(event.clone())
-    });
+    let result = run_turn(
+        &generation,
+        "too long".into(),
+        Default::default(),
+        |event| events.push(event.clone()),
+    );
     assert!(result.is_err());
     assert!(!events.contains(&AgentEvent::Completed));
     events.clear();
-    run_turn(&generation, "ok".into(), 128, |event| {
+    run_turn(&generation, "ok".into(), Default::default(), |event| {
         events.push(event.clone())
     })
     .unwrap();

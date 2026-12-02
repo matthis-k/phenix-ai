@@ -1,0 +1,157 @@
+# Native agent executable
+
+Build with `nix build .#phenix-agent` or `cargo build -p phenix-agent-cli`.
+
+The native line-oriented frontend reads one prompt per line and writes streaming
+text to stdout. A newline is written only after successful settlement and
+conversation append. Errors terminate the process; previously streamed output
+and tool effects are not rolled back. It is not a machine framing protocol.
+
+Offline smoke (both profiles use the ordinary composed loop and a deterministic
+tool roundtrip, not a live remote environment):
+
+```sh
+printf 'hello\n' | ./result/bin/phenix-agent fake local :memory:
+printf 'hello\n' | ./result/bin/phenix-agent fake advanced :memory:
+```
+
+Real OpenAI text inference uses an explicitly selected model, existing
+credential source and conversation SQLite path:
+
+```sh
+./result/bin/phenix-agent openai local ./conversation.sqlite MODEL env:OPENAI_API_KEY
+```
+
+Use a private directory for the database; it contains plaintext prompts and
+responses. Use `:memory:` for ephemeral history. One process should own each
+database. The real-provider mode has no tool grants by default, no remote
+environment, and no automatic credential fallback. Provider access is billed
+according to the configured API account, not a ChatGPT subscription.
+
+The terminal frontend remains synchronous. The independent ACP frontend uses
+the same native turn and conversation contracts, not terminal text parsing.
+
+### Turn limits
+
+Both frontends accept host limits before the command. For example,
+`phenix-agent --max-tool-calls=8 --max-output-bytes=65536 acp-fake local`
+allows eight tool calls and 64 KiB of assistant text per turn. Set
+`--max-tool-calls=0` for text-only turns.
+
+All four turn limits are off by default. Each flag enables only its own limit.
+Use `--max-jobs-without-progress=N` to cap consecutive jobs between nonempty
+text deltas or tool requests, and `--max-jobs=N` for an absolute job ceiling.
+Zero is an active turn limit. A new turn receives a fresh budget. The launcher
+applies no default ceiling to the number or size of journaled turns.
+
+For a real provider, independently enable a positive completion-token ceiling,
+request or response byte budget, or transfer deadline with `--provider-max-tokens=N`,
+`--provider-request-bytes=N`, `--provider-response-bytes=N`, or
+`--provider-timeout-seconds=N`. Individual SSE frames are bounded to 1 MiB.
+
+### Credential sources
+
+Select exactly one source for either frontend:
+
+- `env:OPENAI_API_KEY`: read the named environment variable per provider request.
+- `file:/absolute/private-directory/key`: Unix private file slot, plaintext at
+  rest; use a trusted directory with mode 0700.
+- `keyring:openai.personal`: Linux Secret Service slot; requires an unlocked
+  desktop keyring.
+
+Store or rotate a key by piping its exact bytes (no newline) from a trusted
+secret prompt to `phenix-agent credential save <source>`. The command refuses
+interactive stdin so it does not echo typed secrets. Do not put keys in
+command-line arguments. Remove a stored key with
+`phenix-agent credential clear <source>`. Neither command accepts env sources.
+No fallback, automatic login or OAuth provider flow is implied.
+
+### OpenRouter
+
+Both launchers also support an explicitly selected OpenRouter Chat Completions
+model and its own credential source:
+
+```sh
+phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY
+phenix-agent acp-openrouter local /private/session-root PROVIDER/MODEL env:OPENROUTER_API_KEY
+```
+
+The same bounded sequential text/tool SSE adapter is reused, with a fixed
+OpenRouter HTTPS endpoint and distinct provider identity. Select a compatible
+model; reasoning-state replay, parallel tool calls and alternate protocols
+are not supported by this adapter. Use a separate session root when switching
+provider configuration. Endpoint and request format reference:
+https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request
+Live provider calls have not been exercised in CI.
+
+### Workspace read access (Linux)
+
+Explicitly grant a trusted workspace directory using `workspace=/absolute/root`
+after the credential source. This selects a separate ordinary tool plugin:
+`workspace-list` enumerates directory names and `workspace-read` reads UTF-8
+files up to 128 KiB. The client cwd is not a grant. Kernel openat2 beneath-root
+resolution denies symlinks, absolute/parent paths and mount crossings; there
+is no fallback on unsupported kernels. The host must choose a root whose
+contents are appropriate to send to the selected model provider (including
+hidden files and hardlinks). No writes or command execution are granted.
+
+### Explicit file editing
+
+Use `workspace-write=/absolute/root` instead of `workspace=/absolute/root` to
+add the independently granted `workspace-edit` tool. It takes a relative path,
+nonempty old text and replacement text; the old text must occur exactly once,
+including overlapping matches. Existing regular UTF-8 files only, with one
+hardlink and a 128 KiB limit before and after. Edits preserve the inode; a
+cooperating file lock serializes calls. This is not atomic crash-safe editing
+or a CAS against non-cooperating editors; an I/O error can leave partial changes.
+Use version control and a trusted workspace. No deletion or commands.
+
+The same explicit write grant adds `workspace-create` for a relative path and
+UTF-8 text (128 KiB limit) in an existing directory. A temporary sibling file
+is written and synced, then published with Linux no-replace rename. Existing
+entries (including symlinks) are never overwritten. New files use mode 0600
+subject to umask. Publication can succeed even if directory sync subsequently
+fails; a crash before rename can leave a temporary file. No implicit directory
+creation. As with editing, a trusted workspace is required; directory handles
+retain authority if a directory is renamed by another process.
+
+### Approved commands (Linux)
+
+An explicit workspace grant can additionally select fixed command aliases:
+
+```sh
+phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY \
+  workspace-write=/absolute/project 'command:check=["/absolute/path/to/cargo","check"]'
+```
+
+The model sees the alias `check`, not authority to supply new executable names,
+arguments, shell expressions or environment variables. Commands run with the
+host user's OS authority, not inside a filesystem sandbox. Only PATH is inherited;
+API-key variables are not passed directly. Select trusted commands and workspace
+contents; build scripts can execute arbitrary code with the user's permissions.
+The runner caps stdout and stderr at 64 KiB each and sets a 60-second deadline.
+Timeout/error kills the direct child and attempts to kill its process group
+before reaping. A daemonized descendant may escape; commands must not daemonize.
+ACP cancellation retires the activation and signals the command runner to stop.
+The direct child and its process group are terminated on observed cancellation;
+this remains cooperative, not arbitrary native callback preemption.
+
+### OpenCode Console (Zen) and Go
+
+The launcher also accepts `opencode-zen` and `opencode-go`, or their
+`acp-`-prefixed forms. Each is an explicit endpoint and provider identity,
+with independently selected credentials. The Go endpoint is separate to avoid
+silently routing subscription requests to the balance-billed Console endpoint.
+
+```sh
+phenix-agent opencode-go local :memory: glm-5.3 env:OPENCODE_GO_API_KEY
+phenix-agent acp-opencode-zen local /private/session-root kimi-k3 env:OPENCODE_API_KEY
+```
+
+These commands use the current Console inference URLs, not the older Zen
+URLs. The environment variable names above are launcher choices, not implicit
+credential lookup. Select models compatible with the shared sequential Chat
+Completions tool and SSE format. No support for Responses or Messages native
+protocols is implied. Live calls and billing-source behavior need verification.
+See https://opencode.ai/docs/console/api/inference/ and
+https://opencode.ai/docs/console/go/ for current API details.

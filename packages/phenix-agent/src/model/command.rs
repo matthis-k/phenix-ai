@@ -44,6 +44,7 @@ impl ModelBackend for CommandBackend {
         input: ModelInput,
         _: &ModelProfile,
         _: &ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         let ModelInput::Prompt(prompt) = input else {
             return Err(failure("command text model does not support tool feedback"));

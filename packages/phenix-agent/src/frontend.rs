@@ -4,12 +4,48 @@
 
 use crate::{AgentEvent, EVENTS, PROMPT};
 use phenix_graph::{
-    CaptureHandle, InputKey, OutputKey,
+    CaptureHandle, IngressHandle, InputKey, OutputKey,
     connection::Packet,
     process::{ActivationJob, CompletedStep},
-    runtime::{RequestId, RequestStatus},
+    runtime::{NetworkSession, RequestId, RequestStatus},
 };
 use phenix_kernel::{CallbackError, host::Generation};
+
+mod limits;
+use limits::TurnBudget;
+pub use limits::{TurnLimitExceeded, TurnLimits};
+pub mod worker;
+
+/// A turn failure and the error encountered while retiring its request. The
+/// original concrete causes and their code leases remain owned by this error.
+#[derive(Debug)]
+pub struct TurnFailure {
+    pub primary: CallbackError,
+    pub cleanup: CallbackError,
+}
+impl std::fmt::Display for TurnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}; request cleanup failed: {}",
+            self.primary, self.cleanup
+        )
+    }
+}
+impl std::error::Error for TurnFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.primary.as_ref())
+    }
+}
+pub(crate) fn attach_cleanup(
+    primary: CallbackError,
+    cleanup: Result<(), CallbackError>,
+) -> CallbackError {
+    match cleanup {
+        Ok(()) => primary,
+        Err(cleanup) => Box::new(TurnFailure { primary, cleanup }),
+    }
+}
 
 /// An immediate result of driving a turn. Waiting is not completion.
 /// A reactor can subscribe to the session's wake listener before polling.
@@ -29,15 +65,38 @@ pub struct Turn<'a> {
     request: RequestId,
     capture: CaptureHandle,
     observations: Vec<CaptureHandle>,
-    completed: bool,
-    released: bool,
+    state: TurnState,
+    budget: TurnBudget,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnState {
+    Running,
+    ModelCompleted,
+    Retiring,
+    Released,
 }
 
 impl<'a> Turn<'a> {
-    pub fn begin(generation: &'a Generation, prompt: String) -> Result<Self, CallbackError> {
+    pub fn begin(
+        generation: &'a Generation,
+        prompt: String,
+        limits: TurnLimits,
+    ) -> Result<Self, CallbackError> {
         let ingress = generation
             .compiled()
             .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))?;
+        Self::begin_with(generation, &ingress, prompt, limits)
+    }
+
+    /// Admit through an independently selected frontend's typed ingress.
+    /// The same model-event capture and request ownership rules apply.
+    pub fn begin_with<T: Send + Sync + 'static>(
+        generation: &'a Generation,
+        ingress: &IngressHandle<T>,
+        input: T,
+        limits: TurnLimits,
+    ) -> Result<Self, CallbackError> {
         let capture = generation
             .compiled()
             .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))?;
@@ -47,11 +106,11 @@ impl<'a> Turn<'a> {
             request,
             capture,
             observations: Vec::new(),
-            completed: false,
-            released: false,
+            state: TurnState::Running,
+            budget: TurnBudget::new(limits),
         };
         let result = generation.with_session(|session| -> Result<(), CallbackError> {
-            session.inject_bound_request(request, &ingress, prompt)?;
+            session.inject_bound_request(request, ingress, input)?;
             session.close_request(request)?;
             Ok(())
         });
@@ -74,108 +133,59 @@ impl<'a> Turn<'a> {
     /// job belongs to the caller until it is submitted, rejected or retired.
     /// Drain events before asking the scheduler for another owned step.
     pub fn poll(&mut self) -> Result<TurnPoll, CallbackError> {
-        if self.released {
-            return Err(std::io::Error::other("turn already released").into());
+        match self.state {
+            TurnState::Retiring => {
+                return Err(std::io::Error::other("turn retirement pending").into());
+            }
+            TurnState::Released => {
+                return Err(std::io::Error::other("turn already released").into());
+            }
+            _ => {}
         }
-        let request = self.request;
-        let capture = &self.capture;
-        let observations = &self.observations;
         let poll = self
             .generation
             .with_session(|session| -> Result<_, CallbackError> {
-                if let Some(failure) = session.failure() {
-                    return Err(failure.clone().into());
-                }
-                if let Some(failure) = session.request_failure(request)? {
-                    return Err(failure.clone().into());
-                }
-                let mut events = Vec::new();
-                while let Some(packet) = session.take_bound_request_output(request, capture)? {
-                    session.validate_bound_capture(request, capture, &packet)?;
-                    events.push(
-                        packet
-                            .value()
-                            .borrow::<AgentEvent>()
-                            .expect("typed capture")
-                            .clone(),
-                    );
-                }
-                if !events.is_empty() {
-                    return Ok(TurnPoll::Events(events));
-                }
-                for (index, capture) in observations.iter().enumerate() {
-                    if let Some(packet) = session.take_bound_request_output(request, capture)? {
-                        session.validate_bound_capture(request, capture, &packet)?;
-                        return Ok(TurnPoll::Observation { index, packet });
-                    }
-                }
-                match session.request_status(request)? {
-                    RequestStatus::Settled { .. } => {
-                        session.release_request(request)?;
-                        return Ok(TurnPoll::Complete);
-                    }
-                    RequestStatus::Cancelled => {
-                        return Err(std::io::Error::other("turn cancelled").into());
-                    }
-                    RequestStatus::Failed => {
-                        return Err(std::io::Error::other("turn failed").into());
-                    }
-                    _ => {}
+                let ready = |session: &mut NetworkSession| {
+                    ready_poll(session, self.request, &self.capture, &self.observations)
+                };
+                if let Some(poll) = ready(session)? {
+                    return Ok(poll);
                 }
                 if let Some((_, job)) = session.next_job() {
                     return Ok(TurnPoll::Job(job));
                 }
-                // next_job may commit pending publication or supervise a deadline
-                // even if it has no executable step to return.
-                if let Some(failure) = session.request_failure(request)? {
-                    return Err(failure.clone().into());
-                }
-                if matches!(session.request_status(request)?, RequestStatus::Cancelled) {
-                    return Err(std::io::Error::other("turn cancelled").into());
-                }
-                if let Some(packet) = session.take_bound_request_output(request, capture)? {
-                    session.validate_bound_capture(request, capture, &packet)?;
-                    return Ok(TurnPoll::Events(vec![
-                        packet
-                            .value()
-                            .borrow::<AgentEvent>()
-                            .expect("typed capture")
-                            .clone(),
-                    ]));
-                }
-                for (index, capture) in observations.iter().enumerate() {
-                    if let Some(packet) = session.take_bound_request_output(request, capture)? {
-                        session.validate_bound_capture(request, capture, &packet)?;
-                        return Ok(TurnPoll::Observation { index, packet });
-                    }
-                }
-                if matches!(
-                    session.request_status(request)?,
-                    RequestStatus::Settled { .. }
-                ) {
-                    session.release_request(request)?;
-                    return Ok(TurnPoll::Complete);
-                }
-                Ok(TurnPoll::Waiting)
+                // Scheduling can publish a pending emission or supervise a deadline
+                // even when it returns no job. Drain and check settlement again.
+                Ok(ready(session)?.unwrap_or(TurnPoll::Waiting))
             })??;
-        match &poll {
+        self.account(&poll)
+            .map_err(|error| self.cleanup_error(error))?;
+        Ok(poll)
+    }
+
+    fn account(&mut self, poll: &TurnPoll) -> Result<(), CallbackError> {
+        match poll {
             TurnPoll::Events(events) => {
                 for event in events {
-                    if self.completed {
+                    if self.state == TurnState::ModelCompleted {
                         return Err(std::io::Error::other("event after completion").into());
                     }
-                    self.completed = event == &AgentEvent::Completed;
+                    self.budget.event(event)?;
+                    if event == &AgentEvent::Completed {
+                        self.state = TurnState::ModelCompleted;
+                    }
                 }
             }
+            TurnPoll::Job(_) => self.budget.job()?,
             TurnPoll::Complete => {
-                self.released = true;
-                if !self.completed {
+                let state = std::mem::replace(&mut self.state, TurnState::Released);
+                if state != TurnState::ModelCompleted {
                     return Err(std::io::Error::other("request settled without completion").into());
                 }
             }
             _ => {}
         }
-        Ok(poll)
+        Ok(())
     }
 
     /// Return a worker completion through the canonical handoff. Preserve
@@ -184,6 +194,12 @@ impl<'a> Turn<'a> {
         &self,
         completion: CompletedStep,
     ) -> Result<(), (CallbackError, Box<CompletedStep>)> {
+        if self.state == TurnState::Retiring {
+            return Err((
+                std::io::Error::other("turn retirement pending").into(),
+                Box::new(completion),
+            ));
+        }
         let mut completion = Some(completion);
         match self.generation.with_session(|session| {
             session.complete_job(completion.take().expect("owned completion"))
@@ -200,9 +216,10 @@ impl<'a> Turn<'a> {
     /// Explicitly invalidate outstanding tickets and release the request.
     /// The caller may still own a job; returning it later must be rejected.
     pub fn cancel(&mut self) -> Result<(), CallbackError> {
-        if self.released {
+        if self.state == TurnState::Released {
             return Ok(());
         }
+        self.state = TurnState::Retiring;
         self.generation
             .with_session(|session| -> Result<(), CallbackError> {
                 if !matches!(
@@ -216,17 +233,55 @@ impl<'a> Turn<'a> {
                 session.release_request(self.request)?;
                 Ok(())
             })??;
-        self.released = true;
+        self.state = TurnState::Released;
         Ok(())
     }
 
-    fn cleanup_error(&mut self, error: CallbackError) -> CallbackError {
-        match self.cancel() {
-            Ok(()) => error,
-            Err(cleanup) => {
-                std::io::Error::other(format!("{error}; request cleanup failed: {cleanup}")).into()
-            }
+    pub(crate) fn cleanup_error(&mut self, error: CallbackError) -> CallbackError {
+        attach_cleanup(error, self.cancel())
+    }
+}
+
+fn ready_poll(
+    session: &mut NetworkSession,
+    request: RequestId,
+    capture: &CaptureHandle,
+    observations: &[CaptureHandle],
+) -> Result<Option<TurnPoll>, CallbackError> {
+    if let Some(failure) = session.failure() {
+        return Err(failure.clone().into());
+    }
+    if let Some(failure) = session.request_failure(request)? {
+        return Err(failure.clone().into());
+    }
+    let mut events = Vec::new();
+    while let Some(packet) = session.take_bound_request_output(request, capture)? {
+        session.validate_bound_capture(request, capture, &packet)?;
+        events.push(
+            packet
+                .value()
+                .borrow::<AgentEvent>()
+                .expect("typed capture")
+                .clone(),
+        );
+    }
+    if !events.is_empty() {
+        return Ok(Some(TurnPoll::Events(events)));
+    }
+    for (index, capture) in observations.iter().enumerate() {
+        if let Some(packet) = session.take_bound_request_output(request, capture)? {
+            session.validate_bound_capture(request, capture, &packet)?;
+            return Ok(Some(TurnPoll::Observation { index, packet }));
         }
+    }
+    match session.request_status(request)? {
+        RequestStatus::Settled { .. } => {
+            session.release_request(request)?;
+            Ok(Some(TurnPoll::Complete))
+        }
+        RequestStatus::Cancelled => Err(std::io::Error::other("turn cancelled").into()),
+        RequestStatus::Failed => Err(std::io::Error::other("turn failed").into()),
+        _ => Ok(None),
     }
 }
 
@@ -238,15 +293,16 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// Synchronous convenience for immediate workloads. Uses the same owned
-/// handoff as an external worker or reactor, never a second execution path.
+/// Synchronous convenience that waits for external wakes between jobs. Uses
+/// the same owned handoff as an external worker or reactor. Interactive hosts
+/// drive Turn directly to service cancellation while waiting or executing.
 pub fn run_turn(
     generation: &Generation,
     prompt: String,
-    budget: usize,
+    limits: TurnLimits,
     emit: impl FnMut(&AgentEvent),
 ) -> Result<(), CallbackError> {
-    run_turn_observed(generation, prompt, budget, Vec::new(), emit, |_, _| Ok(()))
+    run_turn_observed(generation, prompt, limits, Vec::new(), emit, |_, _| Ok(()))
 }
 
 /// Drive the same lifecycle while delivering additional authorized captures.
@@ -254,21 +310,18 @@ pub fn run_turn(
 pub fn run_turn_observed(
     generation: &Generation,
     prompt: String,
-    budget: usize,
+    limits: TurnLimits,
     observations: Vec<CaptureHandle>,
     mut emit: impl FnMut(&AgentEvent),
     mut observe: impl FnMut(usize, Packet) -> Result<(), CallbackError>,
 ) -> Result<(), CallbackError> {
-    let mut turn = Turn::begin(generation, prompt)?;
+    let mut wake = generation.with_session(|session| session.wake_listener())?;
+    let mut turn = Turn::begin(generation, prompt, limits)?;
     for capture in observations {
         turn.observe(capture);
     }
     let result = (|| -> Result<(), CallbackError> {
-        let mut remaining = budget;
         loop {
-            if remaining == 0 {
-                return Err(std::io::Error::other("turn step budget exhausted").into());
-            }
             match turn.poll()? {
                 TurnPoll::Events(events) => {
                     for event in events {
@@ -277,13 +330,12 @@ pub fn run_turn_observed(
                 }
                 TurnPoll::Observation { index, packet } => observe(index, packet)?,
                 TurnPoll::Job(job) => {
-                    remaining -= 1;
                     turn.complete_job(job.run()).map_err(|(error, _)| error)?;
                 }
                 TurnPoll::Waiting => {
-                    return Err(
-                        std::io::Error::other("turn requires an external wake or worker").into(),
-                    );
+                    // Subscribe before polling so a wake racing with Waiting
+                    // remains visible. Timeouts let Graph supervise deadlines.
+                    wake.wait_timeout(std::time::Duration::from_millis(10));
                 }
                 TurnPoll::Complete => return Ok(()),
             }

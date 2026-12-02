@@ -58,6 +58,7 @@ impl ModelBackend for FakeBackend {
         input: ModelInput,
         profile: &ModelProfile,
         context: &ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         if profile != &self.expected {
             return Err(Failure::application_message(

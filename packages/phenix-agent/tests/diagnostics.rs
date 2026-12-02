@@ -7,7 +7,7 @@ use phenix_agent::{
     frontend::run_turn,
     harness::{self, Composition, Environment, Extension},
     model::{
-        ModelProfile,
+        OfferedModelProfile,
         fake::{FakeArguments, tool_roundtrip},
     },
     tools::Tool,
@@ -65,9 +65,10 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
     let snapshot = host
         .plugins()
         .snapshots()
-        .find(|snapshot| snapshot.get::<ModelProfile>("model").is_some())
+        .find(|snapshot| snapshot.get::<OfferedModelProfile>("model").is_some())
         .unwrap();
-    let expected = snapshot.get::<ModelProfile>("model").unwrap();
+    let advertised = snapshot.get::<OfferedModelProfile>("model").unwrap();
+    let expected = &advertised.profile;
     assert_eq!(expected.provider, "fake-provider");
     assert_eq!(expected.model, "fake-capability-model");
     assert_eq!(expected.context_tokens, Some(32_768));
@@ -75,9 +76,12 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
     assert!(expected.capabilities.contains("structured-arguments"));
 
     let mut events = Vec::new();
-    run_turn(&generation, "secret-test-payload".into(), 256, |event| {
-        events.push(event.clone())
-    })
+    run_turn(
+        &generation,
+        "secret-test-payload".into(),
+        Default::default(),
+        |event| events.push(event.clone()),
+    )
     .unwrap();
     let profiles: Vec<_> = events
         .iter()
@@ -86,7 +90,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
             _ => None,
         })
         .collect();
-    assert_eq!(profiles, vec![&*expected, &*expected]);
+    assert_eq!(profiles, vec![expected, expected]);
     assert!(events.contains(&AgentEvent::Delta("secret-test-payload".repeat(2))));
     assert_eq!(events.last(), Some(&AgentEvent::Completed));
     let reports: Vec<_> = events
@@ -132,7 +136,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
             name: "repeat".into(),
             environment: environment.into(),
             succeeded: true,
-            result_schema: String::schema().name,
+            result_schema: Some(String::schema().name),
         }));
         for report in reports {
             assert!(trace.contains(&TraceRecord::ProviderStatus(report.clone())));

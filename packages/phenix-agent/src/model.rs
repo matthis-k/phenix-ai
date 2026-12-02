@@ -2,6 +2,7 @@
 //! the graph owns the feedback cycle and dispatches tools.
 
 use crate::{AgentEvent, CONTRACTS_PLUGIN, MODEL_CONTRACT, ModelInput, ToolCall, model_contract};
+use phenix_graph::process::Cancellation;
 use phenix_graph::{
     ComponentDef, Failure as GraphFailure, Process, ProcessContext, ProcessEmission, Step, Value,
 };
@@ -49,11 +50,18 @@ impl ModelProfile {
     }
 }
 
-impl phenix_plugin::Contribution for ModelProfile {
+/// Catalogue entry for one offer in this plugin revision. The offer identity
+/// is independent of the provider's model name and the component's placement.
+pub struct OfferedModelProfile {
+    pub offer: String,
+    pub profile: ModelProfile,
+}
+
+impl phenix_plugin::Contribution for OfferedModelProfile {
     const KIND: &'static str = "agent.model-profile";
 
     fn id(&self) -> &str {
-        "model"
+        &self.offer
     }
 }
 
@@ -79,12 +87,15 @@ pub trait ModelBackend: Send + 'static {
         input: ModelInput,
         profile: &ModelProfile,
         context: &ModelContext,
+        cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, GraphFailure>;
 }
 
 /// Ordinary model provider plugin. Construction and registration derive the
 /// canonical ports, contract claim and event/tool fanout.
 pub struct Model {
+    producer: String,
+    offer: String,
     path: String,
     profile: ModelProfile,
     definition: ComponentDef,
@@ -110,10 +121,19 @@ impl Model {
             }),
         );
         Self {
+            producer: "main".into(),
+            offer: "model".into(),
             path: path.into(),
             profile,
             definition,
         }
+    }
+
+    /// Name this registration and its offer when a plugin bundles models.
+    pub fn with_offer(mut self, producer: impl Into<String>, offer: impl Into<String>) -> Self {
+        self.producer = producer.into();
+        self.offer = offer.into();
+        self
     }
 }
 
@@ -121,15 +141,18 @@ impl PluginInstance for Model {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
         let mut bundle = Registrar::new(registrar.owner())?;
         Contribution::offered_component(
-            "main",
+            &self.producer,
             &self.path,
-            "model",
+            &self.offer,
             Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT),
             &model_contract(),
             self.definition.clone(),
         )?
         .register(&mut bundle)?;
-        bundle.add(self.profile.clone())?;
+        bundle.add(OfferedModelProfile {
+            offer: self.offer.clone(),
+            profile: self.profile.clone(),
+        })?;
         registrar.merge(bundle.finish())
     }
 }
@@ -151,6 +174,11 @@ struct ModelProcess<B> {
 
 impl<B: ModelBackend> Process for ModelProcess<B> {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, GraphFailure> {
+        if context.is_cancelled() {
+            return Err(GraphFailure::application_message(
+                "model activation cancelled",
+            ));
+        }
         if matches!(self.state, State::Idle) {
             let Some(value) = context.take("input") else {
                 return Ok(if context.is_eos("input") {
@@ -169,7 +197,12 @@ impl<B: ModelBackend> Process for ModelProcess<B> {
             let snapshot = self.context.as_ref().ok_or_else(|| {
                 GraphFailure::application_message("tool feedback without model context")
             })?;
-            self.state = State::Streaming(self.backend.respond(input, &self.profile, snapshot)?);
+            self.state = State::Streaming(self.backend.respond(
+                input,
+                &self.profile,
+                snapshot,
+                context.cancellation(),
+            )?);
         }
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => unreachable!("initialized above"),

@@ -2,9 +2,13 @@
 
 ## Before changing code
 
+- [Contribution guidelines](CONTRIBUTING.md): follow the issue, branch, PR, verification and integration workflow. User reports belong in issues.
+
 - [Glossary](GLOSSARY.md): read when naming concepts, designing interfaces, or discussing domain behavior. Use its terms in code and conversation. Check proposed definitions against the code and resolve contradictions before editing the glossary.
 - [Foundation specification](docs/fbp-design.md): read when changing library boundaries, graph semantics, host authority, lifecycle, or agent composition. Update the affected requirement when intent changes.
 - [CI operations](docs/infrastructure.md): read when changing Nix checks, dependencies, or GitHub workflows.
+
+- Prefer maintained upstream Rust crates for standard protocols throughout the project (including HTTP, SSE, JSON-RPC, ACP, OAuth, SSH, and provider API SDKs). Keep protocol dependencies at their adapters; preserve Phenix-owned contracts, authority, cancellation, and lifecycle. Before introducing a handwritten protocol implementation, document why suitable crates cannot satisfy the required behavior. Test the replacement against the existing contracts and remove the superseded implementation rather than retaining a fallback.
 
 ## Documentation
 

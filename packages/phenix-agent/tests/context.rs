@@ -97,9 +97,12 @@ fn dump(
     }
     let generation = host.active().unwrap();
     let mut events = Vec::new();
-    run_turn(&generation, "inspect context".into(), 256, |event| {
-        events.push(event.clone())
-    })
+    run_turn(
+        &generation,
+        "inspect context".into(),
+        Default::default(),
+        |event| events.push(event.clone()),
+    )
     .unwrap();
     let deltas: Vec<_> = events
         .iter()
@@ -148,6 +151,7 @@ fn independently_contributed_tools_and_skills_in_both_profiles() {
             ]),
         );
         let mut expected = ModelContext {
+            recovery: Vec::new(),
             tools: BTreeMap::from([(
                 "local".into(),
                 BTreeMap::from([(

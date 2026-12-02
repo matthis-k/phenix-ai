@@ -8,7 +8,7 @@ use crate::{CallbackPhase, Failure, FailureKind, ResourceError, ValidatedResourc
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[cfg(test)]
 mod handoff_model;
@@ -348,6 +348,18 @@ pub enum Step {
     Finished,
 }
 
+/// A read-only cooperative signal for one admitted activation. Only the
+/// owning handoff can retire it; observing cancellation confers no authority
+/// to publish, resume or mutate the scheduler.
+#[derive(Clone, Debug)]
+pub struct Cancellation(Arc<AtomicBool>);
+
+impl Cancellation {
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// Owned inputs for exactly one logical reservation. Processes may remove an
 /// input but cannot dequeue from, or retain a borrow into, session queues.
 #[derive(Debug, Default)]
@@ -357,6 +369,7 @@ pub struct ProcessContext {
     request_closed: Vec<String>,
     grants: ValidatedResourceSet,
     correlation_lane: Option<usize>,
+    cancellation: Option<Cancellation>,
 }
 impl ProcessContext {
     pub fn new(inputs: BTreeMap<String, Value>, closed: Vec<String>) -> Self {
@@ -366,8 +379,21 @@ impl ProcessContext {
             request_closed: vec![],
             grants: ValidatedResourceSet::default(),
             correlation_lane: None,
+            cancellation: None,
         }
     }
+    /// Clone the signal for asynchronous work owned by this activation.
+    /// Standalone, unadmitted contexts have no cancellation signal.
+    pub fn cancellation(&self) -> Option<Cancellation> {
+        self.cancellation.clone()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(Cancellation::is_cancelled)
+    }
+
     pub fn correlation_lane(&self) -> Option<usize> {
         self.correlation_lane
     }
@@ -760,6 +786,7 @@ pub struct ProcessHandoff {
     process: Option<Box<dyn Process>>,
     context: Option<ProcessContext>,
     outstanding: Option<StepTicket>,
+    cancellation: Option<Cancellation>,
     lease: Option<Arc<dyn Send + Sync>>,
     // Weak deduplication only, never authority or a code owner. Repeated bound
     // source starts must not grow a lease chain once per request.
@@ -817,6 +844,7 @@ impl ProcessHandoff {
             process: Some(process),
             context: None,
             outstanding: None,
+            cancellation: None,
             lease: None,
             attached_leases: Vec::new(),
         }
@@ -866,14 +894,21 @@ impl ProcessHandoff {
         replacement.sequence = self.sequence;
         replacement
     }
-    pub fn admit(&mut self, context: ProcessContext) -> Result<(), (HandoffError, ProcessContext)> {
+    pub fn admit(
+        &mut self,
+        context: ProcessContext,
+    ) -> Result<(), (HandoffError, Box<ProcessContext>)> {
         if let Err(error) = self.require(HandoffState::Idle) {
-            return Err((error, context));
+            return Err((error, Box::new(context)));
         }
         let Some(activation) = self.activation.checked_add(1) else {
-            return Err((HandoffError::CounterExhausted, context));
+            return Err((HandoffError::CounterExhausted, Box::new(context)));
         };
         self.activation = activation;
+        let cancellation = Cancellation(Arc::new(AtomicBool::new(false)));
+        let mut context = context;
+        context.cancellation = Some(cancellation.clone());
+        self.cancellation = Some(cancellation);
         self.context = Some(context);
         self.state = HandoffState::Ready;
         Ok(())
@@ -1011,6 +1046,12 @@ impl ProcessHandoff {
                 enrich_identity(ProcessCleanupError::OwnedState.failure(), &identity),
             );
         }
+        if matches!(
+            self.state,
+            HandoffState::Idle | HandoffState::Finished | HandoffState::Failed
+        ) {
+            self.cancellation = None;
+        }
         result = result.map_err(|failure| failure.retain_leases(&leases));
         let mut lease_panicked = false;
         for lease in leases.into_iter().rev() {
@@ -1073,9 +1114,9 @@ impl ProcessHandoff {
     pub fn resume_input(
         &mut self,
         inputs: ProcessContext,
-    ) -> Result<(), (HandoffError, ProcessContext)> {
+    ) -> Result<(), (HandoffError, Box<ProcessContext>)> {
         if let Err(error) = self.require(HandoffState::WaitingInput) {
-            return Err((error, inputs));
+            return Err((error, Box::new(inputs)));
         }
         let context = self.context.as_mut().expect("waiting context");
         if inputs
@@ -1083,7 +1124,7 @@ impl ProcessHandoff {
             .keys()
             .any(|name| context.inputs.contains_key(name))
         {
-            return Err((HandoffError::InvalidState(self.state), inputs));
+            return Err((HandoffError::InvalidState(self.state), Box::new(inputs)));
         }
         context.inputs.extend(inputs.inputs);
         for name in inputs.request_closed {
@@ -1111,6 +1152,9 @@ impl ProcessHandoff {
     /// after the enclosing request/session transition is fully visible.
     pub(crate) fn cancel_detach(&mut self) -> CancelledProcess {
         self.state = HandoffState::Cancelled;
+        if let Some(cancellation) = self.cancellation.take() {
+            cancellation.0.store(true, Ordering::Release);
+        }
         // Cancellation is terminal; no future admission can reuse this owner.
         self.generation = self.generation.saturating_add(1);
         CancelledProcess {
@@ -1177,5 +1221,40 @@ fn drop_catching<T>(value: T) -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    struct Immediate;
+
+    impl Process for Immediate {
+        fn step(&mut self, _: &mut ProcessContext) -> Result<Step, Failure> {
+            Ok(Step::Complete)
+        }
+    }
+
+    #[test]
+    fn signals_are_activation_scoped_and_follow_owned_jobs() {
+        let mut handoff = ProcessHandoff::new(Box::new(Immediate));
+        handoff.admit(ProcessContext::default()).unwrap();
+        let first = handoff.next_job().unwrap();
+        let first_signal = first.execution.context.cancellation().unwrap();
+        assert!(!first_signal.is_cancelled());
+        assert!(matches!(
+            handoff.complete(first.run()),
+            Ok(Ok(Step::Complete))
+        ));
+
+        handoff.admit(ProcessContext::default()).unwrap();
+        let second = handoff.next_job().unwrap();
+        let second_signal = second.execution.context.cancellation().unwrap();
+        handoff.cancel().unwrap();
+        assert!(second_signal.is_cancelled());
+        assert!(!first_signal.is_cancelled());
+        assert!(second.execution.context.is_cancelled());
+        assert!(handoff.complete(second.run()).is_err());
     }
 }

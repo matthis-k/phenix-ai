@@ -1,6 +1,7 @@
 //! Real bounded local text-file reads. The host opens explicitly chosen files;
 //! tool arguments are aliases, never filesystem paths. No directory traversal
-//! or shell execution is exposed. This is not a sandbox for arbitrary Rust code.
+//! or shell execution is exposed by the alias capability. The separately
+//! granted workspace plugin exposes directory-relative reads on Linux.
 
 use crate::tools::Tool;
 use std::{
@@ -59,3 +60,9 @@ pub fn read_text() -> Tool {
     })
     .description("Read UTF-8 text from a host-granted file alias")
 }
+
+#[cfg(target_os = "linux")]
+pub mod workspace;
+
+#[cfg(target_os = "linux")]
+pub mod command;

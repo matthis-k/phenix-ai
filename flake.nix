@@ -77,6 +77,10 @@
         }:
         let
           paths = closure (map memberFor packages);
+          hasCurl = lib.any (path: lib.elem path paths) [
+            "packages/phenix-provider-sse"
+            "packages/phenix-credentials"
+          ];
           manifest = (pkgs.formats.toml { }).generate "Cargo.toml" (
             workspace
             // {
@@ -92,7 +96,11 @@
           src = sourceFor paths;
           inherit cargoDeps installPhase;
           postUnpack = ''cp ${manifest} "$sourceRoot/Cargo.toml"'';
-          nativeBuildInputs = [ pkgs.clippy ];
+          nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional hasCurl pkgs.pkg-config;
+          buildInputs = lib.optionals hasCurl [
+            pkgs.curl
+            pkgs.zlib
+          ];
           buildType = if release then "release" else "debug";
           buildPhase = ''
             runHook preBuild
@@ -119,11 +127,16 @@
         || name == "phenix-storage-graph"
         || name == "phenix-storage-plugin"
         || name == "phenix-agent"
+        || name == "phenix-agent-cli"
+        || lib.hasPrefix "phenix-frontend-" name
+        || lib.hasPrefix "phenix-credentials" name
+        || lib.hasPrefix "phenix-provider-" name
       ) allPackages;
       docSource = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
           ./AGENTS.md
+          ./CONTRIBUTING.md
           ./GLOSSARY.md
           ./docs
           ./packages
@@ -137,16 +150,30 @@
         configPath = "ci/flake-check-config.nix";
         libraryRef = phenix-flake-ci.rev;
       };
-      packages.${system}.kernel-smoke = mkRust {
-        name = "kernel-smoke";
-        packages = [ "phenix-kernel" ];
-        release = true;
-        command = "cargo build --locked --offline -p phenix-kernel --release --example basic";
-        installPhase = ''
-          mkdir -p "$out/bin"
-          install -m755 target/release/examples/basic "$out/bin/kernel-smoke"
-          "$out/bin/kernel-smoke"
-        '';
+      packages.${system} = {
+        kernel-smoke = mkRust {
+          name = "kernel-smoke";
+          packages = [ "phenix-kernel" ];
+          release = true;
+          command = "cargo build --locked --offline -p phenix-kernel --release --example basic";
+          installPhase = ''
+            mkdir -p "$out/bin"
+            install -m755 target/release/examples/basic "$out/bin/kernel-smoke"
+            "$out/bin/kernel-smoke"
+          '';
+        };
+        phenix-agent = mkRust {
+          name = "agent-cli";
+          packages = [ "phenix-agent-cli" ];
+          release = true;
+          command = "cargo build --locked --offline -p phenix-agent-cli --release";
+          installPhase = ''
+            mkdir -p "$out/bin"
+            install -m755 target/release/phenix-agent "$out/bin/phenix-agent"
+            printf 'smoke\n' | "$out/bin/phenix-agent" fake local :memory:
+            printf 'smoke\n' | "$out/bin/phenix-agent" fake advanced :memory:
+          '';
+        };
       };
       checks.${system} = {
         docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -158,6 +185,7 @@
           touch $out
         '';
         kernel-smoke = self.packages.${system}.kernel-smoke;
+        agent-cli = self.packages.${system}.phenix-agent;
         format =
           pkgs.runCommand "phenix-format"
             {
@@ -227,6 +255,9 @@
           pkgs.rustc
           pkgs.rustfmt
           pkgs.clippy
+          pkgs.pkg-config
+          pkgs.curl
+          pkgs.zlib
           pkgs.binutils
           pkgs.lld
         ];

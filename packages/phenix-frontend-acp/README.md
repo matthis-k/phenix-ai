@@ -1,0 +1,76 @@
+# ACP frontend
+
+This ordinary P1 frontend contribution uses the official ACP SDK v1 protocol
+types and transport. The host supplies each session's composition and
+conversation, while the protocol only admits validated prompts through the
+selected typed ingress. Tool updates are correlated to the native tool result.
+A successful end-turn response follows durable settlement, not merely model
+completion.
+
+Run a deterministic local or additional-environment fixture using the launcher:
+
+```sh
+phenix-agent acp-fake local
+phenix-agent acp-fake advanced
+```
+
+These are stdio ACP agents, not interactive terminal commands. This first
+slice supports initialize, session/new, session/prompt and session/cancel.
+The default fixture has in-memory history; persistent fixtures support session/load.
+Physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
+implicitly granting access. P2 uses the same frontend without special wiring.
+
+For a real OpenAI model, select an explicit credential source and a
+launcher-owned private directory on Unix:
+
+```sh
+mkdir -m 700 -p "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
+phenix-agent acp-openai local "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions" MODEL env:OPENAI_API_KEY
+```
+
+Each ACP session receives its own SQLite conversation under a newly created
+private directory. No client-controlled working directory or session ID is
+used as a storage path. Provider selection via ACP is not enabled; local file tools require explicit grants.
+
+Persistent fixtures accept an optional private session root:
+```sh
+phenix-agent acp-fake local /path/to/private/session-root
+```
+
+With a private root the server advertises session/load and restores committed
+turns across process restart, including user messages and tool exchanges.
+The root has one exclusive launcher owner (OS-released file lock); the caller
+must use a trusted root and the same profile/provider configuration. Replay
+reconstructs text chunks from the durable transcript, not the original packet
+timing. Replay tool IDs are deterministic within replay and have a separate
+namespace from live IDs. Interrupted attempts retain the last durable tool
+boundary. Inspect tool-bearing interruptions with `phenix-agent recovery list`
+and acknowledge the inspected revision before sending a new prompt.
+
+ACP and native turns share the launcher's [turn limits](../phenix-agent-cli/README.md#turn-limits).
+
+### Host-granted local tools
+
+The terminal and ACP OpenAI launchers accept optional `alias=/absolute/file`
+arguments after the key environment variable. The read-text plugin is selected
+only when grants are supplied; it receives pre-opened regular file handles
+and a 128 KiB read bound. The model sees aliases, not the configured paths.
+The launcher configuration and its filesystem paths must be trusted.
+
+```sh
+phenix-agent acp-openai local /private/session-root MODEL env:OPENAI_API_KEY notes=/absolute/notes.txt
+```
+
+The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
+exercises real file reads through ACP without using a network provider.
+This slice does not grant arbitrary directory traversal, writes or shell execution.
+
+Interactive ACP runs native activation jobs on one bounded shared worker.
+A cancellation retires the request without waiting for a blocked job to
+return. Stale completions and their resources are disposed on the worker;
+queued cancelled jobs are skipped. A running native callback or remote
+operation is not forcibly stopped, and subsequent work can wait for it.
+
+The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.
+
+OpenRouter uses `acp-openrouter` with the same launcher argument shape and an explicitly selected OpenRouter credential. See the native launcher README for protocol limits.

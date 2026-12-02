@@ -60,6 +60,7 @@ impl ModelBackend for MockModel {
         input: ModelInput,
         _: &ModelProfile,
         _: &ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, GraphFailure> {
         let response = match input {
             ModelInput::Prompt(prompt) if prompt == "list-tools" => {
@@ -109,7 +110,9 @@ impl ModelBackend for MockModel {
                 }
                 ToolOutcome::Failed { output, reason } => self.answer(&format!(
                     "tool failed: {reason}: {}",
-                    output.as_text().unwrap_or("structured tool result")
+                    output.as_ref().map_or("", |output| output
+                        .as_text()
+                        .unwrap_or("structured tool result"))
                 )),
             },
         };
@@ -170,7 +173,7 @@ impl PluginInstance for MockTool {
                     output: format!("{prefix}({text})").into(),
                 },
                 None => ToolOutcome::Failed {
-                    output: String::new().into(),
+                    output: None,
                     reason: "expected text arguments".into(),
                 },
             };

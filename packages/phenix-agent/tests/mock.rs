@@ -108,7 +108,7 @@ fn independent_tool_failure_returns_typed_feedback_without_failing_the_graph() {
         fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
             let definition = ComponentDef::map(|invocation: ToolInvocation| {
                 invocation.complete(ToolOutcome::Failed {
-                    output: "partial output".into(),
+                    output: Some("partial output".into()),
                     reason: "denied".into(),
                 })
             })

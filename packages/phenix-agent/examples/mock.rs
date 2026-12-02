@@ -75,7 +75,9 @@ fn main() -> Result<(), CallbackError> {
     let host = fixture(advanced)?;
     let generation = host.active().expect("published mock generation");
     for prompt in prompts {
-        run_turn(&generation, prompt, 256, |event| println!("{event:?}"))?;
+        run_turn(&generation, prompt, Default::default(), |event| {
+            println!("{event:?}")
+        })?;
     }
     Ok(())
 }
@@ -147,7 +149,7 @@ mod tests {
             ("again", &["local"], "lookup(again)"),
         ] {
             let mut events = Vec::new();
-            run_turn(&generation, prompt.into(), 256, |event| {
+            run_turn(&generation, prompt.into(), Default::default(), |event| {
                 events.push(event.clone())
             })
             .unwrap();

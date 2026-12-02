@@ -38,6 +38,8 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 ## Composition and authority
 
 - The host selects plugin revisions and issues exact grants, origins, and priorities. Contributions declare patches, dependencies, offers, and imports. Shape equality establishes neither a contract claim nor authority.
+- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no writes or resources.
+- The host may place a single offered component definition at a chosen path. Imports, write grants, resources and origin checks use that path. Prepared patches and contributions offering multiple units keep their declared paths.
 - Compose from a frozen base. Require one consistent selection. Reject missing dependencies, ambiguous conflicts, invalid grants, and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
 - Treat private replacement and additive extension as separate permissions. Require author opt-in and exact grants at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations. Grant neither descendant nor incident-edge authority implicitly.
 - Replace a component only through its exact public interface. A different provider may use an explicit composite with the old interface. The composite handles conversions, supplies additional inputs, and consumes additional outputs. Implicit width subtyping is out of scope.
@@ -72,11 +74,14 @@ Start with executable mocks. Exercise real contribution selection, nested extens
 - Basic harness: accept requests, invoke a model, stream output, dispatch tools, return tool results to the model, and observe completion. Compose the agent loop as a network rather than an opaque process.
 - Advanced harness: extend the same contracts with tool environment selection, state, context, observers, and additional flows. Neither preset has privileged runtime access.
 - Agent Client Protocol (ACP): make it an optional plugin for both harnesses. Translate incoming protocol events into authorized graph inputs and observe outgoing graph events. Keep protocol handling outside the scheduler.
+- Native and ACP frontends use the same host turn limits. Output bytes, tool calls, consecutive jobs without model progress, and total jobs are independently opt-in. A host that enables a tool limit enforces it before recording and forwarding a new intent. Count output bytes independently of stream fragmentation.
 
 Keep provider selection, credentials, and durable application state outside Graph.
 
-- Implement provider and protocol adapters using maintained upstream Rust clients and SDKs where practical. Keep dependencies in the adapter/application layer; do not create a competing implementation of a standard or expose one client's protocol types as the common agent contract.
-- Discover provider/model capabilities through ordinary contributions and resolve explicit host selection without implicit provider priority. Publish provider-reported usage and independent quota/reset observations through common application types; missing values remain unknown. Accounting is not authorization or an automatic retry policy.
+- Record a durable tool attempt before dispatch and its checked outcome before model continuation. Preserve incomplete attempts after failure, cancellation, or process exit. An absent outcome remains unknown. Require explicit recovery review before another turn can follow a dispatched tool in an incomplete attempt. Review does not retry tools or fence outstanding native effects.
+
+- Use maintained upstream Rust crates for standard protocol implementations and provider API clients wherever they satisfy the required contract. Keep dependencies in the adapter/application layer; Phenix owns authority, lifecycle, and translation into its native contracts. A handwritten standard protocol requires a documented gap in suitable crates. Verify explicit credentials and endpoints, bounded work, cancellation, error handling, and tool correlation before replacing an adapter. Remove superseded implementations; do not add compatibility fallbacks.
+- Discover model capabilities by the exact offer identity within its plugin revision. A revision can advertise several profiles. Resolve explicit host selection without implicit provider priority. Publish provider-reported usage and independent quota/reset observations through common application types; missing values remain unknown. Accounting is not authorization or an automatic retry policy.
 
 ## Performance and progress requirements
 
