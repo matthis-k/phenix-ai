@@ -111,13 +111,27 @@
           '';
           doCheck = false;
         };
+      # Continue independent Cargo test binaries and command groups while
+      # preserving the failing derivation's exit status.
+      runCargoTests = commands: ''
+        cargo_status=0
+        run_cargo_test() {
+          if cargo test --no-fail-fast --locked --offline "$@"; then
+            :
+          else
+            cargo_status=1
+          fi
+        }
+        ${commands}
+        test "$cargo_status" -eq 0
+      '';
       test =
         name: packages: flags:
         mkRust {
           inherit name packages;
-          command = ''
-            cargo test --locked --offline ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} ${flags}
-            cargo test --locked --offline ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} --doc
+          command = runCargoTests ''
+            run_cargo_test ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} ${flags}
+            run_cargo_test ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} --doc
           '';
         };
       allPackages = map (path: manifests.${path}.package.name) members;
@@ -216,31 +230,31 @@
             "phenix-graph"
             "phenix-plugin"
           ];
-          command = ''
-            cargo test --locked --offline -p phenix-graph -p phenix-plugin --all-targets
-            cargo test --locked --offline -p phenix-graph -p phenix-plugin -p phenix_port_args_derive --doc
+          command = runCargoTests ''
+            run_cargo_test -p phenix-graph -p phenix-plugin --all-targets
+            run_cargo_test -p phenix-graph -p phenix-plugin -p phenix_port_args_derive --doc
           '';
         };
         kernel = test "kernel" [ "phenix-kernel" ] "--all-targets";
         agent-construction = mkRust {
           name = "agent-construction";
           packages = [ "phenix-agent" ];
-          command = ''
-            cargo test --locked --offline -p phenix-agent --example mock --test frontend --test tool_extension --test real_harness --test model_provider --test diagnostics --test context --test turn_driver --test conversation -- --nocapture
+          command = runCargoTests ''
+            run_cargo_test -p phenix-agent --example mock --test frontend --test tool_extension --test real_harness --test model_provider --test diagnostics --test context --test turn_driver --test conversation -- --nocapture
           '';
         };
         derived = test "derived" [ "phenix-storage-graph" ] "--test derived --test derived_plugins";
         no-default = mkRust {
           name = "no-default";
           packages = allPackages;
-          command = ''
-            cargo test --locked --offline ${
+          command = runCargoTests ''
+            run_cargo_test ${
               lib.concatMapStringsSep " " (p: "-p ${p}") allPackages
             } --no-default-features --lib --tests
-            cargo test --locked --offline --workspace --no-default-features --doc
+            run_cargo_test --workspace --no-default-features --doc
             # Workspace dependents can re-enable graph's default features.
-            cargo test --locked --offline -p phenix-graph --no-default-features --lib --tests
-            cargo test --locked --offline -p phenix-graph --no-default-features --doc
+            run_cargo_test -p phenix-graph --no-default-features --lib --tests
+            run_cargo_test -p phenix-graph --no-default-features --doc
           '';
         };
         integration =

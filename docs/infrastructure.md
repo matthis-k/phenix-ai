@@ -25,6 +25,16 @@ Run `python3 ci/verify-invalidation.py` to compare real derivation paths after
 isolated source mutations. It never edits the working tree. The test verifies
 documentation independence and graph/storage source isolation.
 
+## Failure continuation
+
+Cargo test suites use `--no-fail-fast` and continue each separately declared
+Cargo test command (including doctests) after an earlier command fails. The
+check still fails if any command fails; no successful suite masks a failure.
+Compilation failures may still prevent binaries within the same Cargo command
+from running. The pinned matrix backend also lacks `nix build --keep-going`
+within a shard; independent GitHub shards continue, but the complete Nix
+failure-isolation and remote-builder acceptance remains under issue #1033.
+
 ## Regenerate the workflow
 
 Read the pinned [CI backend documentation](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/docs/ci-backends.md) and [flake CI README](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/README.md) before changing the workflow.
