@@ -1,0 +1,9 @@
+[package]
+name = "phenix-credentials-secret-service"
+version = "0.1.0"
+edition = "2024"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+phenix-credentials = { path = "../phenix-credentials" }
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+zeroize = "1"

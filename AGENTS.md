@@ -1,27 +1,23 @@
-# M1 kernel implementation
+# Agent instructions
 
-Specifications describe **intended architecture**, not necessarily the current implementation. Before changing code, check [the spec index](spec/README.md), the exact source and conformance tests, and the owning PR's merge status. [Graph Architecture v2.4](spec/graph-architecture-v2.4.md) is the latest **proposed graph-v2 design**; graph-v1 M1 code remains current until the P1-stable → graph-v2 P1-parity → P2 migration proves replacement. Old graph RFCs are historical where they disagree with v2.4. Update the latest target specification when design decisions change, and use source plus tests to state what is implemented.
+## Before changing code
 
-Before plugin and crate work, follow [CONTRIBUTING.md](CONTRIBUTING.md),
-[the target folder/crate layout](docs/plugin-layout.md), and
-[plugin do's and don'ts](docs/plugin-dos-and-donts.md). These describe
-intended boundaries, not a completed migration. Frontends attach as typed
-ingress adapters and authorized observers, never agent dependencies.
+- [Contribution guidelines](CONTRIBUTING.md): follow the issue, branch, PR, verification and integration workflow. User reports belong in issues.
 
-M1 is the sole supported product. Follow [the M1-only transition contract](spec/m1-only-runtime-contract.md), [the consolidation contract](spec/m1-consolidation-contract.md) and [the roadmap](spec/m1-roadmap.md). They supersede historical M0 compatibility requirements. Preserve behavioral guarantees in contemporary M1 conformance tests. Historical commits and acceptance documents retain evidence for retired formats.
+- [Glossary](GLOSSARY.md): read when naming concepts, designing interfaces, or discussing domain behavior. Use its terms in code and conversation. Check proposed definitions against the code and resolve contradictions before editing the glossary.
+- [Foundation specification](docs/fbp-design.md): read when changing library boundaries, graph semantics, host authority, lifecycle, or agent composition. Update the affected requirement when intent changes.
+- [CI operations](docs/infrastructure.md): read when changing Nix checks, dependencies, or GitHub workflows.
 
-Keep one canonical ContractMetadata/ValueSchema model, one declarative Composition, one preparation mechanism, one dispatcher, one authority lineage, one pending-ticket manager and one generation lifecycle. StaticSchema is a compile-time encoding. Native and cell operations share preparation and authority while retaining distinct effect semantics. Lifecycle and future reactive graphs share algorithms, with separate semantic projections. Agent logic belongs in plugins.
+- Prefer maintained upstream Rust crates for standard protocols throughout the project (including HTTP, SSE, JSON-RPC, ACP, OAuth, SSH, and provider API SDKs). Keep protocol dependencies at their adapters; preserve Phenix-owned contracts, authority, cancellation, and lifecycle. Before introducing a handwritten protocol implementation, document why suitable crates cannot satisfy the required behavior. Test the replacement against the existing contracts and remove the superseded implementation rather than retaining a fallback.
 
-For dynamic operations and observation, follow the single checklist in
-[the M1 roadmap](spec/m1-roadmap.md). Kernel code owns authorized plugin
-management, desired-state reconciliation, structured diagnostic emission and
-authenticated internal inspection queries. The independent logging plugin
-consumes diagnostic events and owns sinks/retention. The independent introspection
-plugin projects authorized kernel queries into normal typed contracts. Neither
-plugin depends on the other, and neither holds unrestricted kernel authority.
-Basic's durable semantic event journal is separate from diagnostic events.
-Persistence, external execution adapters and OS isolation belong to plugins.
+## Documentation
 
-Use `nix flake check -L` for canonical acceptance. `nix run .#phenix-m1-demo` exercises the packaged CLI. `nix build .#phenix-m1-release` materializes all contemporary conformance and shipping evidence. The public SDK and external fixtures must build without private kernel sources. Keep implementation PRs ready and unmerged. Record exact-head CI and changed files, semantic tests, evidence and remaining tasks in the owning matrix and PR.
+- Put API contracts, invariants, examples, and local rationale in the owning Rust code. Prefer doctests and regression tests for examples and guarantees.
+- Keep durable requirements in the foundation specification and domain definitions in the glossary. Read existing material before adding a file. Replace obsolete text and link to Git history for historical context.
+- Put proposals, alternatives, and reviews in PR discussions, remaining tasks in issues, and verification logs and benchmark samples in CI artifacts. Do not commit progress ledgers or acceptance diaries.
+- Write for lookup: use the canonical term, exact symbol, short sentences, and descriptive links. Give each document one purpose. Keep task-specific detail behind a pointer. Store facts that require judgment, not facts an agent can read from source or configuration.
+- Use an architecture decision record only for a costly, surprising choice between real alternatives. Keep the central requirement authoritative and link to the decision.
 
-Freeze addenda before implementing new mechanisms. C1/C2 replace legacy representations and consumers together. S3b pending imports and G1-G4 follow consolidation acceptance. Do not add compatibility adapters, registries, workflow interpreters, graph-patch engines or another executor during consolidation. Reuse tickets, leases, dispatch, attenuation and generations.
+Before completing a change, check every affected contract against its source or test. Remove superseded references and duplicate descriptions. Run the applicable checks from the flake; report any you could not run in the PR.
+
+When editing documentation, apply [writing-for-agents](https://github.com/mattpocock/skills/tree/main/skills/productivity/writing-for-agents), [domain-modeling](https://github.com/mattpocock/skills/tree/main/skills/engineering/domain-modeling), and [technical-writing](https://github.com/cursor/plugins/tree/main/pstack/skills/technical-writing), including its [unslop](https://github.com/cursor/plugins/tree/main/pstack/skills/unslop) pass.

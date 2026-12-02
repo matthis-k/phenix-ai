@@ -1,0 +1,22 @@
+[package]
+name = "phenix-kernel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+phenix-graph = { path = "../phenix-graphs" }
+phenix-plugin = { path = "../phenix-plugins" }
+
+[dev-dependencies]
+phenix-storage = { path = "../phenix-storage" }
+phenix-storage-plugin = { path = "../phenix-storage-plugin" }
+phenix-storage-graph = { path = "../phenix-storage-graph" }
+tempfile = "3"
+
+[[bench]]
+name = "callback_lease"
+harness = false
+
+[[bench]]
+name = "composition_planning"
+harness = false

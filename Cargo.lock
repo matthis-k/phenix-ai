@@ -214,18 +214,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "base16ct"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
-
-[[package]]
-name = "base64"
-version = "0.21.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,12 +224,6 @@ name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
-
-[[package]]
-name = "base64ct"
-version = "1.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bitflags"
@@ -327,9 +309,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.9.0"
+version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "877bf67ac8e52449eb2f9e98a344ea163beb70dd1f9eebe3cc5357dcfeaee4df"
+checksum = "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -382,12 +364,6 @@ dependencies = [
 
 [[package]]
 name = "const-oid"
-version = "0.9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
-
-[[package]]
-name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
@@ -436,18 +412,6 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
-
-[[package]]
-name = "crypto-bigint"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
-dependencies = [
- "generic-array",
- "rand_core",
- "subtle",
- "zeroize",
-]
 
 [[package]]
 name = "crypto-common"
@@ -502,33 +466,6 @@ dependencies = [
  "pkg-config",
  "vcpkg",
  "windows-sys",
-]
-
-[[package]]
-name = "curve25519-dalek"
-version = "4.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "curve25519-dalek-derive",
- "digest 0.10.7",
- "fiat-crypto",
- "rustc_version",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "curve25519-dalek-derive"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -597,17 +534,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "der"
-version = "0.7.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
-dependencies = [
- "const-oid 0.9.6",
- "pem-rfc7468",
- "zeroize",
-]
-
-[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -646,9 +572,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
- "const-oid 0.9.6",
  "crypto-common 0.1.6",
- "subtle",
 ]
 
 [[package]]
@@ -658,7 +582,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
- "const-oid 0.10.2",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -679,71 +603,6 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
-name = "ecdsa"
-version = "0.16.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
-dependencies = [
- "der",
- "digest 0.10.7",
- "elliptic-curve",
- "rfc6979",
- "signature",
- "spki",
-]
-
-[[package]]
-name = "ed25519"
-version = "2.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
-dependencies = [
- "pkcs8",
- "signature",
-]
-
-[[package]]
-name = "ed25519-dalek"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
-dependencies = [
- "curve25519-dalek",
- "ed25519",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "either"
-version = "1.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
-
-[[package]]
-name = "elliptic-curve"
-version = "0.13.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
-dependencies = [
- "base16ct",
- "crypto-bigint",
- "digest 0.10.7",
- "ff",
- "generic-array",
- "group",
- "hkdf 0.12.4",
- "pem-rfc7468",
- "pkcs8",
- "rand_core",
- "sec1",
- "subtle",
- "zeroize",
-]
 
 [[package]]
 name = "endi"
@@ -827,22 +686,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "ff"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0b50bfb653653f9ca9095b427bed08ab8d75a137839d9ad64eb11810d5b6393"
-dependencies = [
- "rand_core",
- "subtle",
-]
-
-[[package]]
-name = "fiat-crypto"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -853,12 +696,6 @@ name = "fixedbitset"
 version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d674e81391d1e1ab681a28d99df07927c6d4aa5b027d7da16ba32d1d21ecd99"
-
-[[package]]
-name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "foldhash"
@@ -997,7 +834,6 @@ checksum = "4bb6743198531e02858aeaea5398fcc883e71851fcbcb5a2f773e2fb6cb1edf2"
 dependencies = [
  "typenum",
  "version_check",
- "zeroize",
 ]
 
 [[package]]
@@ -1025,17 +861,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "group"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
-dependencies = [
- "ff",
- "rand_core",
- "subtle",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1043,26 +868,20 @@ checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "hashlink"
-version = "0.10.0"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.15.5",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -1085,29 +904,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hkdf"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
-dependencies = [
- "hmac 0.12.1",
-]
-
-[[package]]
-name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -1128,6 +929,12 @@ dependencies = [
  "bytes",
  "itoa",
 ]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
@@ -1306,15 +1113,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1386,51 +1184,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyring-core"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29fbf4b551298c67925f38cf341a1ada797a75f1837bdf8ae1fc8e2ebc6efb59"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "lazy_static"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-dependencies = [
- "spin",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "libloading"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
-dependencies = [
- "cfg-if",
- "windows-link",
-]
-
-[[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "libsqlite3-sys"
-version = "0.35.0"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -1505,22 +1270,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint-dig"
-version = "0.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e661dda6640fad38e827a6d4a310ff4763082116fe217f279885c97f511bb0b7"
-dependencies = [
- "lazy_static",
- "libm",
- "num-integer",
- "num-iter",
- "num-traits",
- "rand",
- "smallvec",
- "zeroize",
-]
-
-[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1572,7 +1321,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
- "libm",
 ]
 
 [[package]]
@@ -1595,59 +1343,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.36.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62948e14d923ea95ea2c7c86c71013138b66525b86bdc08d2dcc262bdb497b87"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "openidconnect"
-version = "4.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8c6709ba2ea764bbed26bce1adf3c10517113ddea6f2d4196e4851757ef2b2"
-dependencies = [
- "base64 0.21.7",
- "chrono",
- "dyn-clone",
- "ed25519-dalek",
- "hmac 0.12.1",
- "http",
- "itertools",
- "log",
- "oauth2",
- "p256",
- "p384",
- "rand",
- "rsa",
- "serde",
- "serde-value",
- "serde_json",
- "serde_path_to_error",
- "serde_plain",
- "serde_with",
- "sha2 0.10.9",
- "subtle",
- "thiserror 1.0.69",
- "url",
-]
-
-[[package]]
-name = "ordered-float"
-version = "2.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "ordered-stream"
@@ -1660,43 +1359,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa",
- "elliptic-curve",
- "primeorder",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p384"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
-dependencies = [
- "ecdsa",
- "elliptic-curve",
- "primeorder",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
-
-[[package]]
-name = "pem-rfc7468"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
-dependencies = [
- "base64ct",
-]
 
 [[package]]
 name = "percent-encoding"
@@ -1705,535 +1371,166 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "phenix-advanced-contracts"
+name = "phenix-agent"
 version = "0.1.0"
 dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-artifact"
-version = "0.1.0"
-dependencies = [
- "object",
- "phenix-contract",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-basic-contracts"
-version = "0.1.0"
-dependencies = [
- "phenix-sdk",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-basic-runtime"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol",
- "blocking",
- "futures",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-environment-contracts",
+ "getrandom 0.4.3",
+ "phenix-graph",
  "phenix-kernel",
- "phenix-provider-contracts",
- "phenix-sdk",
- "serde",
+ "phenix-plugin",
+ "phenix-storage",
+ "rustix",
+]
+
+[[package]]
+name = "phenix-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-credentials",
+ "phenix-credentials-secret-service",
+ "phenix-frontend-acp",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-provider-json",
+ "phenix-provider-openai",
+ "phenix-storage",
  "serde_json",
  "zeroize",
 ]
 
 [[package]]
-name = "phenix-conformance"
+name = "phenix-credentials"
 version = "0.1.0"
 dependencies = [
- "phenix-artifact",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-kernel",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-contract"
-version = "0.1.0"
-dependencies = [
+ "curl",
+ "getrandom 0.4.3",
+ "httparse",
+ "oauth2",
+ "rustix",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]
-name = "phenix-environment-contracts"
+name = "phenix-credentials-secret-service"
 version = "0.1.0"
 dependencies = [
- "phenix-sdk",
- "serde",
+ "phenix-credentials",
+ "secret-service",
+ "zeroize",
 ]
 
 [[package]]
-name = "phenix-http-selected-product"
+name = "phenix-frontend-acp"
 version = "0.1.0"
 dependencies = [
- "phenix-basic-contracts",
- "phenix-contract",
+ "agent-client-protocol",
+ "blocking",
+ "futures",
+ "phenix-agent",
+ "phenix-graph",
  "phenix-kernel",
- "phenix-provider-contracts",
+ "phenix-plugin",
+ "phenix-storage",
+]
+
+[[package]]
+name = "phenix-graph"
+version = "0.1.0"
+dependencies = [
+ "phenix-schema",
+ "phenix_port_args_derive",
 ]
 
 [[package]]
 name = "phenix-kernel"
 version = "0.1.0"
 dependencies = [
- "libloading",
- "phenix-artifact",
- "phenix-contract",
+ "phenix-graph",
+ "phenix-plugin",
+ "phenix-storage",
+ "phenix-storage-graph",
+ "phenix-storage-plugin",
+ "tempfile",
+]
+
+[[package]]
+name = "phenix-plugin"
+version = "0.1.0"
+
+[[package]]
+name = "phenix-provider-json"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-graph",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "phenix-macros"
+name = "phenix-provider-openai"
 version = "0.1.0"
 dependencies = [
- "phenix-contract",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "phenix-p2-compaction-product"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-kernel",
- "phenix-p2-compaction-replay",
+ "phenix-agent",
+ "phenix-credentials",
+ "phenix-graph",
+ "phenix-provider-json",
+ "phenix-provider-sse",
  "serde_json",
-]
-
-[[package]]
-name = "phenix-p2-compaction-replay"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-p2-evidence-store"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-kernel",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-p2-model-meter-product"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-kernel",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-p2-project-storage"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-contract",
- "phenix-kernel",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-p2-source-evidence"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-contract",
- "phenix-kernel",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-plugin-advanced-model-adapter"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-p2-compaction-replay",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-advanced-preparer-graph"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-advanced-preparer-noop"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-advanced-summarizer"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-p2-compaction-replay",
- "phenix-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-basic-agent"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-basic-frontends"
-version = "0.1.0"
-dependencies = [
- "agent-client-protocol-schema",
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-basic-memory"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-basic-session"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-basic-tools"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-compaction-checkpoints"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-p2-compaction-replay",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-environment"
-version = "0.1.0"
-dependencies = [
- "phenix-environment-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-event-journal"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-evidence-journal"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-plugin-evidence-store"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-model-history-test"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-model-http"
-version = "0.1.0"
-dependencies = [
- "curl",
- "phenix-basic-contracts",
- "phenix-provider-contracts",
- "phenix-provider-protocols",
- "phenix-sdk",
- "serde_json",
+ "sse-parse",
  "zeroize",
 ]
 
 [[package]]
-name = "phenix-plugin-model-meter-fixture"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-model-scripted"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-project-storage-sqlite"
-version = "0.1.0"
-dependencies = [
- "phenix-advanced-contracts",
- "phenix-sdk",
- "rusqlite",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "phenix-plugin-provider-builtins"
-version = "0.1.0"
-dependencies = [
- "phenix-provider-builtins",
- "phenix-provider-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-provider-chatgpt"
+name = "phenix-provider-sse"
 version = "0.1.0"
 dependencies = [
  "curl",
- "phenix-provider-auth-strategies",
- "phenix-provider-builtins",
- "phenix-provider-contracts",
- "phenix-provider-discovery",
- "phenix-provider-protocols",
- "phenix-sdk",
- "serde",
- "serde_json",
- "uuid",
- "zeroize",
 ]
 
 [[package]]
-name = "phenix-plugin-provider-credential-files"
+name = "phenix-schema"
 version = "0.1.0"
-dependencies = [
- "phenix-provider-contracts",
- "phenix-provider-credential-files",
- "phenix-sdk",
-]
 
 [[package]]
-name = "phenix-plugin-provider-loopback-fixture"
+name = "phenix-storage"
 version = "0.1.0"
 dependencies = [
- "phenix-basic-contracts",
- "phenix-provider-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-provider-openai-api"
-version = "0.1.0"
-dependencies = [
- "curl",
- "phenix-provider-auth-strategies",
- "phenix-provider-builtins",
- "phenix-provider-contracts",
- "phenix-provider-discovery",
- "phenix-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "phenix-plugin-provider-secret-service"
-version = "0.1.0"
-dependencies = [
- "keyring-core",
- "phenix-provider-contracts",
- "phenix-sdk",
- "zbus-secret-service-keyring-store",
-]
-
-[[package]]
-name = "phenix-plugin-storage-fixture"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
-]
-
-[[package]]
-name = "phenix-plugin-storage-sqlite"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
+ "phenix-schema",
  "rusqlite",
 ]
 
 [[package]]
-name = "phenix-plugin-tool-fixture"
+name = "phenix-storage-graph"
 version = "0.1.0"
 dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde_json",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-plugin",
+ "phenix-storage",
+ "phenix-storage-plugin",
 ]
 
 [[package]]
-name = "phenix-plugin-workspace-selection"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-sdk",
- "phenix-workspace-contracts",
-]
-
-[[package]]
-name = "phenix-provider-auth-strategies"
-version = "0.1.0"
-dependencies = [
- "phenix-provider-contracts",
- "phenix-provider-protocols",
-]
-
-[[package]]
-name = "phenix-provider-builtins"
-version = "0.1.0"
-dependencies = [
- "phenix-provider-contracts",
- "phenix-provider-protocols",
-]
-
-[[package]]
-name = "phenix-provider-contracts"
-version = "0.1.0"
-dependencies = [
- "phenix-basic-contracts",
- "phenix-provider-protocols",
- "phenix-sdk",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "phenix-provider-credential-files"
+name = "phenix-storage-plugin"
 version = "0.1.0"
 dependencies = [
  "libc",
- "zeroize",
+ "phenix-plugin",
+ "phenix-storage",
 ]
 
 [[package]]
-name = "phenix-provider-discovery"
+name = "phenix_port_args_derive"
 version = "0.1.0"
 dependencies = [
- "curl",
- "phenix-provider-protocols",
- "serde_json",
- "url",
-]
-
-[[package]]
-name = "phenix-provider-protocols"
-version = "0.1.0"
-dependencies = [
- "curl",
- "openidconnect",
- "phenix-basic-contracts",
- "phenix-sdk",
- "serde_json",
- "sse-parse",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "phenix-sdk"
-version = "0.1.0"
-dependencies = [
- "phenix-contract",
- "phenix-macros",
-]
-
-[[package]]
-name = "phenix-workspace-contracts"
-version = "0.1.0"
-dependencies = [
- "phenix-sdk",
- "serde",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2271,27 +1568,6 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
-]
-
-[[package]]
-name = "pkcs1"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
-dependencies = [
- "der",
- "pkcs8",
- "spki",
-]
-
-[[package]]
-name = "pkcs8"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
-dependencies = [
- "der",
- "spki",
 ]
 
 [[package]]
@@ -2351,15 +1627,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve",
 ]
 
 [[package]]
@@ -2446,40 +1713,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "rfc6979"
-version = "0.4.0"
+name = "rsqlite-vfs"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "hmac 0.12.1",
- "subtle",
-]
-
-[[package]]
-name = "rsa"
-version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
-dependencies = [
- "const-oid 0.9.6",
- "digest 0.10.7",
- "num-bigint-dig",
- "num-integer",
- "num-traits",
- "pkcs1",
- "pkcs8",
- "rand_core",
- "signature",
- "spki",
- "subtle",
- "zeroize",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rusqlite"
-version = "0.37.0"
+version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "165ca6e57b20e1351573e3729b958bc62f0e48025386970b6e4d29e7a7e71f3f"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
 dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
@@ -2487,6 +1733,7 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
+ "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -2506,9 +1753,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
@@ -2557,20 +1804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sec1"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
-dependencies = [
- "base16ct",
- "der",
- "generic-array",
- "pkcs8",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "secret-service"
 version = "5.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2580,7 +1813,7 @@ dependencies = [
  "cbc",
  "futures-util",
  "getrandom 0.4.3",
- "hkdf 0.13.0",
+ "hkdf",
  "hybrid-array",
  "num",
  "once_cell",
@@ -2603,16 +1836,6 @@ checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
  "serde_derive",
-]
-
-[[package]]
-name = "serde-value"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c"
-dependencies = [
- "ordered-float",
- "serde",
 ]
 
 [[package]]
@@ -2641,7 +1864,7 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
  "indexmap 2.14.2",
  "itoa",
  "memchr",
@@ -2659,15 +1882,6 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "serde_plain"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce1fc6db65a611022b23a0dec6975d63fb80a302cb3388835ff02c097258d50"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -2753,16 +1967,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "signature"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
-dependencies = [
- "digest 0.10.7",
- "rand_core",
-]
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2770,9 +1974,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.3"
+version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
 name = "socket2"
@@ -2785,19 +1989,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
+name = "sqlite-wasm-rs"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-
-[[package]]
-name = "spki"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
+checksum = "36bd8e29bf08189a005b2df1df99823aa0861cabe9044e5f31ed54ca292ee618"
 dependencies = [
- "base64ct",
- "der",
+ "cc",
+ "rsqlite-vfs",
 ]
 
 [[package]]
@@ -2843,12 +2041,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
@@ -3311,17 +2503,6 @@ dependencies = [
  "zbus_macros",
  "zbus_names",
  "zvariant",
-]
-
-[[package]]
-name = "zbus-secret-service-keyring-store"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74801d001b9e7729adb4f1825b67b398185fed424749aa3d8bacf70417137d9a"
-dependencies = [
- "keyring-core",
- "secret-service",
- "zbus",
 ]
 
 [[package]]
