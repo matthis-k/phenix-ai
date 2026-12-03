@@ -88,6 +88,11 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
             assert_eq!(response["result"]["stopReason"], "end_turn");
             assert!(notices.iter().all(|notice| notice["sessionId"] == session));
             let updates: Vec<_> = notices.iter().map(|notice| &notice["update"]).collect();
+            assert!(
+                !updates
+                    .iter()
+                    .any(|update| update["sessionUpdate"] == "user_message_chunk")
+            );
             let started = updates
                 .iter()
                 .find(|update| update["sessionUpdate"] == "tool_call")
@@ -120,28 +125,50 @@ fn persistent_session_load_replays_after_process_restart() {
         .create(&root)
         .unwrap();
     let args = ["acp-fake", "local", root.to_str().unwrap()];
-    let initialize = |client: &mut Client| {
+    let initialize = |client: &mut Client, echo: bool| {
         let (init, _) = client.request(
             1,
             "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            json!({"protocolVersion": 1, "clientCapabilities": {
+                "_meta": {"io.github.matthis-k.phenix-ai/liveUserMessage": echo}
+            }}),
         );
-        assert_eq!(init["result"]["agentCapabilities"]["loadSession"], true);
+        let caps = &init["result"]["agentCapabilities"];
+        assert_eq!(caps["loadSession"], true);
+        assert_eq!(
+            caps["_meta"]["io.github.matthis-k.phenix-ai/liveUserMessage"].as_bool(),
+            echo.then_some(true)
+        );
     };
     let mut first = Client::with_args(&args);
-    initialize(&mut first);
+    initialize(&mut first, true);
     let (new, _) = first.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
     let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
-    let (answer, _) = first.request(
+    let (invalid, phantom) = first.request(
+        9,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": ""}]}),
+    );
+    assert!(invalid.get("error").is_some());
+    assert!(phantom.is_empty());
+    let (answer, live) = first.request(
         3,
         "session/prompt",
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
     );
     assert_eq!(answer["result"]["stopReason"], "end_turn");
+    assert_eq!(live[0]["update"]["sessionUpdate"], "user_message_chunk");
+    assert_eq!(live[0]["update"]["content"]["text"], "ab");
+    assert_eq!(
+        live.iter()
+            .filter(|n| n["update"]["sessionUpdate"] == "user_message_chunk")
+            .count(),
+        1
+    );
     drop(first);
 
     let mut second = Client::with_args(&args);
-    initialize(&mut second);
+    initialize(&mut second, false);
     let (loaded, notices) = second.request(
         2,
         "session/load",
@@ -154,11 +181,12 @@ fn persistent_session_load_replays_after_process_restart() {
         .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
         .collect::<String>();
     assert_eq!(text, "fake: abab");
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
-    );
+    let user_messages: Vec<_> = notices
+        .iter()
+        .filter(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
+        .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(user_messages, ["ab"]);
     assert!(
         notices
             .iter()

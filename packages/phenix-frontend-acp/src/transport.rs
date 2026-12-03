@@ -37,6 +37,8 @@ fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
         .cloned())
 }
 
+const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
+
 enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
@@ -215,12 +217,17 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
         result
     });
     let mut initialized = false;
+    let mut echo_live_user = false;
     let mut next = 0_u64;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let mut open = |action, id: &str, workspace: String| -> Result<SessionDriver, CallbackError> {
+    let mut open = |action,
+                    id: &str,
+                    workspace: String,
+                    echo_live_user|
+     -> Result<SessionDriver, CallbackError> {
         // Only this command thread adds sessions. No plugin code runs under the registry lock.
         if sessions
             .lock()
@@ -230,7 +237,8 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
         {
             return Err(io::Error::other("session capacity reached").into());
         }
-        let session = make_session(action, id, &workspace)?;
+        let mut session = make_session(action, id, &workspace)?;
+        session.echo_live_user = echo_live_user;
         let (driver, handle) = SessionDriver::start(session, workspace, closed.clone())?;
         sessions
             .lock()
@@ -248,9 +256,26 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
         match command {
             Command::Initialize(request, reply) => {
                 let result = if request.protocol_version == ProtocolVersion::V1 {
-                    initialized = true;
+                    if !initialized {
+                        echo_live_user = request
+                            .client_capabilities
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(LIVE_USER_MESSAGE))
+                            .and_then(|value| value.as_bool())
+                            == Some(true);
+                        initialized = true;
+                    }
+                    let mut capabilities = AgentCapabilities::new().load_session(restorable);
+                    if echo_live_user {
+                        capabilities = capabilities.meta(
+                            [(LIVE_USER_MESSAGE.into(), true.into())]
+                                .into_iter()
+                                .collect::<acp::schema::v1::Meta>(),
+                        );
+                    }
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(restorable)))
+                        .agent_capabilities(capabilities))
                 } else {
                     Err(invalid("unsupported ACP protocol version"))
                 };
@@ -270,7 +295,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     next += 1;
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
                     workspace_key(&request.cwd)
-                        .and_then(|workspace| open(SessionAction::Create, &id, workspace))
+                        .and_then(|workspace| {
+                            open(SessionAction::Create, &id, workspace, echo_live_user)
+                        })
                         .map_err(|_| invalid("session creation failed for this workspace"))
                         .map(|_| NewSessionResponse::new(id))
                 };
@@ -296,7 +323,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                         }
                         return Ok(driver);
                     }
-                    open(SessionAction::Load, &id, workspace)
+                    open(SessionAction::Load, &id, workspace, echo_live_user)
                         .map_err(|_| invalid("session unavailable for this configuration"))
                 })();
                 let _ = match result {

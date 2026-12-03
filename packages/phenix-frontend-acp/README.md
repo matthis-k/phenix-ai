@@ -20,6 +20,14 @@ The default fixture has in-memory history; persistent fixtures support session/l
 Physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
 implicitly granting access. P2 uses the same frontend without special wiring.
 
+Clients normally render their own live prompts. A client that wants the
+runtime to render only admitted prompts can opt in by sending
+`clientCapabilities._meta["io.github.matthis-k.phenix-ai/liveUserMessage"] = true` in
+`initialize`. If the agent confirms the same key under
+`agentCapabilities._meta`, it sends one decoded `user_message_chunk` before
+the first assistant or tool update. Replay includes user messages with or
+without this opt-in.
+
 For a real OpenAI model, select an explicit credential source and a
 launcher-owned private directory on Unix:
 
