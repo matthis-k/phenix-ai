@@ -49,6 +49,22 @@ request or response byte budget, or transfer deadline with `--provider-max-token
 `--provider-request-bytes=N`, `--provider-response-bytes=N`, or
 `--provider-timeout-seconds=N`. Individual SSE frames are bounded to 1 MiB.
 
+### Restoring a conversation
+
+The native and ACP launchers bind each journal to its workspace, provider,
+model and tool grants before using history. Changing credentials or a turn
+budget preserves that binding. Start a new journal when changing providers or
+grants. An older populated journal needs a one-time `--adopt-unbound-session`
+after verifying its original configuration.
+
+Use `--workspace-id=ID` before the command to give a project a stable name
+across checkouts or hosts. On Unix the default uses the workspace directory's
+device and inode, so renaming it preserves identity. An explicit workspace
+grant must match the directory the ACP client requests. With a named workspace
+and no directory grant, start the launcher in the workspace.
+Aliased files on Unix are identified by their opened device and inode.
+Replacing a granted file changes its identity.
+
 ### Credential sources
 
 Select exactly one source for either frontend:

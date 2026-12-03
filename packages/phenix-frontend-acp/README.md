@@ -65,11 +65,14 @@ The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
 exercises real file reads through ACP without using a network provider.
 This slice does not grant arbitrary directory traversal, writes or shell execution.
 
-Interactive ACP runs native activation jobs on one bounded shared worker.
-A cancellation retires the request without waiting for a blocked job to
-return. Stale completions and their resources are disposed on the worker;
-queued cancelled jobs are skipped. A running native callback or remote
-operation is not forcibly stopped, and subsequent work can wait for it.
+Each open ACP session has its own turn driver and owned-job worker. A second
+prompt in the same session receives a busy response. Another session can open,
+replay and complete its prompt while a native callback is blocked. Cancellation
+is scoped to the requested session. A running callback may finish after the
+cancellation response, and its own session can wait for it.
+
+Session creation and load resolve the client directory through the host.
+Replay requires the stored [session binding](../phenix-agent-cli/README.md#restoring-a-conversation).
 
 The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.
 
