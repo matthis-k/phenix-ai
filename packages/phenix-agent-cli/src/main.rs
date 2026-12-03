@@ -196,8 +196,16 @@ impl LocalFiles {
         }
         #[cfg(target_os = "linux")]
         if self.writable {
-            codecs.register(workspace_edit_codec())?;
-            codecs.register(workspace_create_codec())?;
+            use phenix_provider_json::workspace::{CODECS, WorkspaceCodecs};
+            let mut catalog = phenix_plugin::PluginCatalog::new();
+            let key = catalog.register("phenix-tools.env.local.workspace-json", |()| {
+                Ok(WorkspaceCodecs)
+            })?;
+            let mut plugins = catalog.instance();
+            let selected = plugins.load(&key, ())?;
+            for id in CODECS {
+                codecs.register_selected(&selected, id)?;
+            }
         }
         Ok(codecs)
     }
@@ -248,42 +256,6 @@ fn workspace_environment(
 }
 
 #[cfg(target_os = "linux")]
-fn workspace_edit_codec() -> phenix_provider_json::Codec {
-    use phenix_agent::local::workspace::edit::Edit;
-    use serde_json::{Value, json};
-    phenix_provider_json::Codec::new::<Edit>(
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "old": {"type": "string"},
-                "new": {"type": "string"}
-            },
-            "required": ["path", "old", "new"],
-            "additionalProperties": false
-        }),
-        |value: Value| {
-            let field = |name: &str| {
-                value[name].as_str().map(str::to_owned).ok_or_else(|| {
-                    phenix_graph::Failure::application_message("invalid workspace edit arguments")
-                })
-            };
-            if value.as_object().is_none_or(|object| object.len() != 3) {
-                return Err(phenix_graph::Failure::application_message(
-                    "invalid workspace edit arguments",
-                ));
-            }
-            Ok(Edit {
-                path: field("path")?,
-                old: field("old")?,
-                new: field("new")?,
-            })
-        },
-        |edit| Ok(json!({"path": edit.path, "old": edit.old, "new": edit.new})),
-    )
-}
-
-#[cfg(target_os = "linux")]
 fn command_environment(
     environment: Environment,
     root: &File,
@@ -312,34 +284,6 @@ fn command_environment(
     _: &BTreeMap<String, Vec<String>>,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("command grants require Linux").into())
-}
-
-#[cfg(target_os = "linux")]
-fn workspace_create_codec() -> phenix_provider_json::Codec {
-    use phenix_agent::local::workspace::edit::Create;
-    use serde_json::json;
-    phenix_provider_json::Codec::new::<Create>(
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "text": {"type": "string"}
-            },
-            "required": ["path", "text"],
-            "additionalProperties": false
-        }),
-        |value| {
-            let failure = || phenix_graph::Failure::application_message("invalid create arguments");
-            if value.as_object().is_none_or(|object| object.len() != 2) {
-                return Err(failure());
-            }
-            Ok(Create {
-                path: value["path"].as_str().ok_or_else(failure)?.to_owned(),
-                text: value["text"].as_str().ok_or_else(failure)?.to_owned(),
-            })
-        },
-        |args| Ok(json!({"path": args.path, "text": args.text})),
-    )
 }
 
 fn run_acp_read_fixture(
@@ -695,7 +639,20 @@ mod workspace_tests {
                     assert_eq!(tools.contains_key(EDIT), writable);
                     assert_eq!(tools.contains_key("workspace-create"), writable);
                     assert!(tools.contains_key(READ));
-                    grants.codecs().unwrap().bind(&context.tools).unwrap();
+                    let codecs = grants.codecs().unwrap();
+                    if !writable {
+                        assert!(
+                            codecs
+                                .get(&context.tools["local"][READ].arguments)
+                                .is_some()
+                        );
+                        assert!(
+                            codecs
+                                .get(&<Edit as phenix_graph::ContractValue>::schema())
+                                .is_none()
+                        );
+                    }
+                    codecs.bind(&context.tools).unwrap();
                     MockModel {
                         tool_by_prompt: [
                             ("read".into(), READ.into()),
@@ -752,24 +709,5 @@ mod workspace_tests {
         );
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(moved).unwrap();
-    }
-
-    #[test]
-    fn edit_codec_round_trips_native_arguments_and_rejects_extra_fields() {
-        use serde_json::json;
-        let codec = workspace_edit_codec();
-        let value = json!({"path": "source", "old": "α", "new": "β"});
-        let native = codec.decode(value.clone()).unwrap();
-        assert_eq!(codec.encode(&native).unwrap(), value);
-        assert!(
-            codec
-                .decode(json!({"path": "source", "old": "α", "new": 1}))
-                .is_err()
-        );
-        assert!(
-            codec
-                .decode(json!({"path": "source", "old": "α", "new": "β", "extra": true}))
-                .is_err()
-        );
     }
 }
