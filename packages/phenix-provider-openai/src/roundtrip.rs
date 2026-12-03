@@ -142,6 +142,12 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             );
         });
 
+        #[derive(phenix_graph::ContractValue)]
+        #[contract(schema = "fixture.lookup-answer")]
+        struct LookupAnswer {
+            number: i64,
+        }
+
         let credentials = Arc::new(MemorySecret::new(Zeroizing::new("fixture-key".into())));
         let tool = |value| {
             let credentials = credentials.clone();
@@ -150,7 +156,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                 credentials
                     .save(Zeroizing::new("rotated-key".into()))
                     .unwrap();
-                Ok::<i64, String>(value)
+                Ok::<LookupAnswer, String>(LookupAnswer { number: value })
             })
         };
         let local = Environment::new().with_tool(tool(21));
@@ -159,15 +165,48 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         } else {
             BTreeMap::new()
         };
+        struct FixtureJson;
+        impl phenix_plugin::PluginInstance for FixtureJson {
+            fn contribute(
+                &self,
+                registrar: &mut phenix_plugin::Registrar,
+            ) -> Result<(), phenix_plugin::Failure> {
+                use phenix_provider_json::{Codec, CodecContribution};
+                registrar.add(CodecContribution::new(
+                    "lookup-result",
+                    Codec::new::<LookupAnswer>(
+                        json!({"type": "integer"}),
+                        |value| {
+                            value
+                                .as_i64()
+                                .map(|number| LookupAnswer { number })
+                                .ok_or_else(|| {
+                                    phenix_graph::Failure::application_message(
+                                        "lookup result must be an integer",
+                                    )
+                                })
+                        },
+                        |answer| Ok(json!(answer.number)),
+                    ),
+                ))
+            }
+        }
+        let mut catalog = phenix_plugin::PluginCatalog::new();
+        let fixture = catalog
+            .register("fixture.lookup-json", |()| Ok(FixtureJson))
+            .unwrap();
+        let mut plugins = catalog.instance();
+        let selected = plugins.load(&fixture, ()).unwrap();
+        let mut codecs = Codecs::new();
+        codecs.register(phenix_provider_json::text()).unwrap();
+        codecs
+            .register_selected(&selected, "lookup-result")
+            .unwrap();
+        drop(selected);
+        plugins.unload(&fixture).unwrap();
+
         let host = harness::compose(
             move |context| {
-                let mut codecs = Codecs::new();
-                codecs.register(phenix_provider_json::text()).unwrap();
-                codecs
-                    .register(phenix_provider_json::Codec::serde::<i64>(
-                        json!({"type": "integer"}),
-                    ))
-                    .unwrap();
                 Model::new(
                     "openai-model",
                     ModelProfile::new("openai", "fixture").capability("tools"),
