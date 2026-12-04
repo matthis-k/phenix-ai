@@ -130,9 +130,9 @@ impl Session {
     ) -> acp::Result<()> {
         let records = self
             .history
-            .load()
+            .read_history()
             .map_err(|_| internal("history load failed"))?;
-        for (index, record) in records.into_iter().enumerate() {
+        for (index, record) in records.turns.into_iter().enumerate() {
             let mut projection = Projection::new(session.to_owned(), index as u64 + 1);
             notify(
                 projection.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
@@ -163,11 +163,7 @@ impl Session {
                 notify(update)?;
             }
         }
-        for recovery in self
-            .history
-            .recoveries()
-            .map_err(|_| internal("recovery load failed"))?
-        {
+        for recovery in records.recoveries {
             notify(SessionNotification::new(
                 session.to_owned(),
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(

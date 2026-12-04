@@ -68,6 +68,63 @@ fn memory_history() -> Conversation {
     )
 }
 
+#[test]
+fn replay_validates_late_records_before_exposing_any_history() {
+    use phenix_agent::conversation::TurnAttempt;
+    let registry = Registry::new();
+    registry.mount_memory("journal").unwrap();
+    let address = Address::parse("store://journal/turns").unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
+    let store = registry.session([Grant::new(
+        Scope::Dataset(address.clone()),
+        [Operation::Read, Operation::Write],
+    )]);
+    let record = TurnAttempt {
+        prompt: "recorded".into(),
+        assistant: "answer".into(),
+        tools: Vec::new(),
+        complete: true,
+        review: None,
+    };
+    store
+        .put(&address, "0", &record, &ConversationCodec)
+        .unwrap();
+    let reviewed = TurnAttempt {
+        complete: false,
+        review: Some("reviewed".into()),
+        ..record.clone()
+    };
+    store
+        .put(&address, "1", &reviewed, &ConversationCodec)
+        .unwrap();
+    let mut session = session(channel().0);
+    session.history = Conversation::new(store.clone(), address.clone(), None, None);
+    let history = session.history.read_history().unwrap();
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.recoveries.len(), 1);
+    assert_eq!(history.recoveries[0].index, 1);
+
+    let invalid = TurnAttempt {
+        complete: true,
+        ..reviewed
+    };
+    store
+        .put(&address, "2", &invalid, &ConversationCodec)
+        .unwrap();
+    let mut notices = Vec::new();
+    assert!(
+        session
+            .replay("test", |notice| {
+                notices.push(notice);
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(notices.is_empty());
+}
+
 fn session(started: Sender<()>) -> Session {
     let history = memory_history();
     let tool = Tool::from_component(
