@@ -55,6 +55,32 @@ pub struct Recovery {
     pub attempt: TurnAttempt,
 }
 
+/// Completed turns and interruption evidence read together in journal order
+/// within each group. Reads do not execute or acknowledge an attempt.
+#[derive(Default)]
+pub struct ConversationHistory {
+    pub turns: Vec<TurnRecord>,
+    pub recoveries: Vec<Recovery>,
+}
+
+impl TurnAttempt {
+    fn into_completed(self) -> TurnRecord {
+        TurnRecord {
+            prompt: self.prompt,
+            assistant: self.assistant,
+            tools: self
+                .tools
+                .into_iter()
+                .map(|tool| ToolExchange {
+                    position: tool.position,
+                    call: tool.call,
+                    outcome: tool.outcome.expect("validated completed attempt"),
+                })
+                .collect(),
+        }
+    }
+}
+
 impl Recovery {
     /// Data for the frontend/model, not a tool invocation or retry instruction.
     pub fn summary(&self) -> String {
@@ -121,75 +147,84 @@ impl Conversation {
         Ok(())
     }
 
-    fn records(&self) -> Result<Vec<Revisioned<TurnAttempt>>> {
-        let mut records = Vec::new();
-        for index in 0..self.max_turns.unwrap_or(usize::MAX) {
+    /// Return the next contiguous index and validate every visited attempt.
+    fn scan(
+        &self,
+        mut visit: impl FnMut(usize, Revisioned<TurnAttempt>) -> Result<()>,
+    ) -> Result<usize> {
+        let limit = self.max_turns.unwrap_or(usize::MAX);
+        for index in 0..limit {
             let Some(record) = self.session.get_revisioned(
                 &self.address,
                 &index.to_string(),
                 &ConversationCodec,
             )?
             else {
-                break;
+                return Ok(index);
             };
             self.validate_attempt(&record.value)?;
-            records.push(record);
+            visit(index, record)?;
         }
-        Ok(records)
+        Ok(limit)
+    }
+
+    fn visit_history(
+        &self,
+        mut complete: impl FnMut(TurnAttempt),
+        mut interrupted: impl FnMut(Recovery),
+    ) -> Result<()> {
+        self.scan(|index, record| {
+            if record.value.complete {
+                complete(record.value);
+            } else {
+                interrupted(Recovery {
+                    index,
+                    revision: record.revision,
+                    attempt: record.value,
+                });
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Read both projections in one traversal before exposing either to a client.
+    pub fn read_history(&self) -> Result<ConversationHistory> {
+        let mut history = ConversationHistory::default();
+        self.visit_history(
+            |record| history.turns.push(record.into_completed()),
+            |r| history.recoveries.push(r),
+        )?;
+        Ok(history)
     }
 
     pub fn load(&self) -> Result<Vec<TurnRecord>> {
-        Ok(self
-            .records()?
-            .into_iter()
-            .filter(|record| record.value.complete)
-            .map(|record| {
-                let record = record.value;
-                TurnRecord {
-                    prompt: record.prompt,
-                    assistant: record.assistant,
-                    tools: record
-                        .tools
-                        .into_iter()
-                        .map(|tool| ToolExchange {
-                            position: tool.position,
-                            call: tool.call,
-                            outcome: tool.outcome.expect("validated completed attempt"),
-                        })
-                        .collect(),
-                }
-            })
-            .collect())
+        let mut turns = Vec::new();
+        self.visit_history(|record| turns.push(record.into_completed()), |_| {})?;
+        Ok(turns)
     }
 
     /// All incomplete turns, including explicitly reviewed ones. An absent
     /// outcome stays unknown after review. Callers must never retry it implicitly.
     pub fn recoveries(&self) -> Result<Vec<Recovery>> {
-        Ok(self
-            .records()?
-            .into_iter()
-            .enumerate()
-            .filter(|(_, record)| !record.value.complete)
-            .map(|(index, record)| Recovery {
-                index,
-                revision: record.revision,
-                attempt: record.value,
-            })
-            .collect())
+        let mut recoveries = Vec::new();
+        self.visit_history(|_| {}, |r| recoveries.push(r))?;
+        Ok(recoveries)
+    }
+
+    fn next_recovered_index(&self) -> Result<usize> {
+        self.scan(|index, record| {
+            if !record.value.complete && record.value.review.is_none() {
+                return Err(invalid(&format!(
+                    "interrupted turn {index} requires recovery review before another turn"
+                )));
+            }
+            Ok(())
+        })
     }
 
     pub fn require_recovered(&self) -> Result<()> {
-        if let Some(record) = self
-            .recoveries()?
-            .into_iter()
-            .find(|r| r.attempt.review.is_none())
-        {
-            return Err(invalid(&format!(
-                "interrupted turn {} requires recovery review before another turn",
-                record.index
-            )));
-        }
-        Ok(())
+        self.next_recovered_index().map(|_| ())
     }
 
     /// Explicit operator reconciliation, conditional on the inspected revision.
@@ -236,8 +271,7 @@ impl Conversation {
     }
 
     pub fn append(&self, index: usize, turn: &TurnRecord) -> Result<()> {
-        self.require_recovered()?;
-        if index != self.records()?.len() || self.max_turns.is_some_and(|max| index >= max) {
+        if index != self.next_recovered_index()? || self.max_turns.is_some_and(|max| index >= max) {
             return Err(invalid("conversation append index unavailable"));
         }
         let record = TurnAttempt {
@@ -275,8 +309,7 @@ impl Conversation {
         if slot.upgrade().is_some() {
             return Err(invalid("conversation driver is still active"));
         }
-        self.require_recovered()?;
-        let index = self.records()?.len();
+        let index = self.next_recovered_index()?;
         if self.max_turns.is_some_and(|max| index >= max) {
             return Err(invalid("conversation capacity exhausted"));
         }
