@@ -199,19 +199,6 @@ impl LocalFiles {
             BTreeMap::from([(READ_TEXT.into(), resources)]),
         ))
     }
-
-    fn codecs(&self) -> Result<Codecs, Box<dyn Error + Send + Sync>> {
-        let mut codecs = Codecs::new();
-        if !self.files.is_empty() || self.workspace.is_some() {
-            codecs.register(phenix_provider_json::text())?;
-        }
-        #[cfg(target_os = "linux")]
-        if self.writable {
-            codecs.register(workspace_edit_codec())?;
-            codecs.register(workspace_create_codec())?;
-        }
-        Ok(codecs)
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -231,20 +218,18 @@ fn workspace_environment(
     if !writable {
         return Ok(environment);
     }
-    use phenix_agent::local::workspace::edit::{
-        CREATE, EDIT, EditableWorkspace, WRITABLE, create_tool, edit_tool,
-    };
+    use phenix_agent::local::workspace::edit::{CREATE, EDIT, EditableWorkspace, WRITABLE};
     let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
     Ok(environment
         .with_plugin(
             "phenix-tools.env.local.workspace-edit",
-            edit_tool(),
+            phenix_provider_json::workspace::edit(),
             BTreeMap::from([(EDIT.into(), resources.clone())]),
         )
         .with_plugin(
             "phenix-tools.env.local.workspace-create",
-            create_tool(),
+            phenix_provider_json::workspace::create(),
             BTreeMap::from([(CREATE.into(), resources)]),
         ))
 }
@@ -256,42 +241,6 @@ fn workspace_environment(
     _: bool,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("workspace grants require Linux openat2").into())
-}
-
-#[cfg(target_os = "linux")]
-fn workspace_edit_codec() -> phenix_provider_json::Codec {
-    use phenix_agent::local::workspace::edit::Edit;
-    use serde_json::{Value, json};
-    phenix_provider_json::Codec::new::<Edit>(
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "old": {"type": "string"},
-                "new": {"type": "string"}
-            },
-            "required": ["path", "old", "new"],
-            "additionalProperties": false
-        }),
-        |value: Value| {
-            let field = |name: &str| {
-                value[name].as_str().map(str::to_owned).ok_or_else(|| {
-                    phenix_graph::Failure::application_message("invalid workspace edit arguments")
-                })
-            };
-            if value.as_object().is_none_or(|object| object.len() != 3) {
-                return Err(phenix_graph::Failure::application_message(
-                    "invalid workspace edit arguments",
-                ));
-            }
-            Ok(Edit {
-                path: field("path")?,
-                old: field("old")?,
-                new: field("new")?,
-            })
-        },
-        |edit| Ok(json!({"path": edit.path, "old": edit.old, "new": edit.new})),
-    )
 }
 
 #[cfg(target_os = "linux")]
@@ -323,34 +272,6 @@ fn command_environment(
     _: &BTreeMap<String, Vec<String>>,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("command grants require Linux").into())
-}
-
-#[cfg(target_os = "linux")]
-fn workspace_create_codec() -> phenix_provider_json::Codec {
-    use phenix_agent::local::workspace::edit::Create;
-    use serde_json::json;
-    phenix_provider_json::Codec::new::<Create>(
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "text": {"type": "string"}
-            },
-            "required": ["path", "text"],
-            "additionalProperties": false
-        }),
-        |value| {
-            let failure = || phenix_graph::Failure::application_message("invalid create arguments");
-            if value.as_object().is_none_or(|object| object.len() != 2) {
-                return Err(failure());
-            }
-            Ok(Create {
-                path: value["path"].as_str().ok_or_else(failure)?.to_owned(),
-                text: value["text"].as_str().ok_or_else(failure)?.to_owned(),
-            })
-        },
-        |args| Ok(json!({"path": args.path, "text": args.text})),
-    )
 }
 
 fn run_acp_read_fixture(
@@ -386,6 +307,12 @@ fn run_acp_read_fixture(
     })
 }
 
+fn chat_codecs(tools: &harness::ToolContributions) -> Result<Codecs, phenix_graph::Failure> {
+    let mut defaults = Codecs::new();
+    defaults.register(phenix_provider_json::text())?;
+    defaults.with_selected(tools)
+}
+
 fn chat_host(
     endpoint: ChatEndpoint,
     conversation: &Conversation,
@@ -397,19 +324,23 @@ fn chat_host(
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let credentials = credentials::source(credential_source)?;
     let environment = files.environment()?;
-    let codecs = files.codecs()?;
-    harness::try_compose(
-        |context| {
+    let models = harness::Models::new().try_with_tool_contributions(
+        harness::DEFAULT_MODEL_PLUGIN,
+        |context, tools| {
             phenix_provider_openai::chat_provider(
                 endpoint,
-                model.to_owned(),
+                model,
                 conversation.context(context.clone()),
                 credentials,
-                codecs,
+                chat_codecs(tools)?,
                 provider_limits,
             )
-            .map_err(|error| io::Error::other(error.to_string()).into())
+            .map_err(|error| error.into())
         },
+    );
+    harness::compose_selected(
+        models,
+        Default::default(),
         environment,
         BTreeMap::new(),
         composition,
@@ -744,14 +675,26 @@ mod workspace_tests {
         std::fs::write(root.join("source"), "ungranted").unwrap();
 
         for (grants, writable) in [(&read, false), (&write, true)] {
-            let host = harness::compose(
-                |context| {
+            let models = harness::Models::new().try_with_tool_contributions(
+                harness::DEFAULT_MODEL_PLUGIN,
+                |context, contributions| {
                     let tools = &context.tools["local"];
                     assert_eq!(tools.contains_key(EDIT), writable);
                     assert_eq!(tools.contains_key("workspace-create"), writable);
                     assert!(tools.contains_key(READ));
-                    grants.codecs().unwrap().bind(&context.tools).unwrap();
-                    MockModel {
+                    let codecs = chat_codecs(contributions)?;
+                    codecs.bind(&context.tools)?;
+                    assert_eq!(
+                        codecs
+                            .for_tool(
+                                "local",
+                                EDIT,
+                                &<Edit as phenix_graph::ContractValue>::schema()
+                            )
+                            .is_some(),
+                        writable,
+                    );
+                    Ok(MockModel {
                         tool_by_prompt: [
                             ("read".into(), READ.into()),
                             ("edit".into(), EDIT.into()),
@@ -770,8 +713,12 @@ mod workspace_tests {
                         ]
                         .into(),
                         ..Default::default()
-                    }
+                    })
                 },
+            );
+            let host = harness::compose_selected(
+                models,
+                Default::default(),
                 grants.environment().unwrap(),
                 BTreeMap::new(),
                 Composition::default(),
@@ -807,24 +754,5 @@ mod workspace_tests {
         );
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(moved).unwrap();
-    }
-
-    #[test]
-    fn edit_codec_round_trips_native_arguments_and_rejects_extra_fields() {
-        use serde_json::json;
-        let codec = workspace_edit_codec();
-        let value = json!({"path": "source", "old": "α", "new": "β"});
-        let native = codec.decode(value.clone()).unwrap();
-        assert_eq!(codec.encode(&native).unwrap(), value);
-        assert!(
-            codec
-                .decode(json!({"path": "source", "old": "α", "new": 1}))
-                .is_err()
-        );
-        assert!(
-            codec
-                .decode(json!({"path": "source", "old": "α", "new": "β", "extra": true}))
-                .is_err()
-        );
     }
 }

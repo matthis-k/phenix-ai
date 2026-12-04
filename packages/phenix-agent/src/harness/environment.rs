@@ -2,7 +2,10 @@ use super::HostPlugin;
 use crate::tools::{SelectedTool, Tool};
 use phenix_graph::ValidatedResourceSet;
 use phenix_kernel::{BuildOptions, CallbackError};
-use phenix_plugin::{PluginCatalog, PluginInstance, PluginKey, PluginSet, StagedPlugin};
+use phenix_plugin::{
+    Contribution, ContributionHandle, PluginCatalog, PluginInstance, PluginKey, PluginSet,
+    PluginSnapshot, StagedPlugin,
+};
 use std::collections::BTreeMap;
 
 /// Host-selected tool declarations and grants. Tool code cannot select its
@@ -61,6 +64,35 @@ impl Environment {
     }
 }
 
+/// Typed companions to the offers selected for each tool environment. Handles
+/// retain the exact contributing revision. This view has no execution grants.
+#[derive(Default)]
+pub struct ToolContributions {
+    entries: Vec<(String, String, PluginSnapshot)>,
+}
+
+impl ToolContributions {
+    /// Absent companions are optional. A selected declaration with the wrong
+    /// concrete type is a binding failure and retains its plugin context.
+    pub fn iter<C: Contribution>(
+        &self,
+    ) -> impl Iterator<Item = Result<(&str, &str, ContributionHandle<C>), phenix_plugin::Failure>>
+    {
+        self.entries
+            .iter()
+            .filter_map(|(environment, name, snapshot)| {
+                let declared = snapshot
+                    .keys()
+                    .any(|(_, kind, id)| kind == C::KIND && id == name);
+                declared.then(|| {
+                    snapshot
+                        .bind::<C>(name, |_| Ok(()))
+                        .map(|handle| (environment.as_str(), name.as_str(), handle))
+                })
+            })
+    }
+}
+
 pub(super) struct RegisteredEnvironment {
     plugins: Vec<(PluginKey<HostPlugin>, ToolPlugin)>,
     placements: BTreeMap<String, String>,
@@ -98,13 +130,14 @@ impl RegisteredEnvironment {
         plugins: &PluginSet,
         stages: &mut Vec<StagedPlugin>,
         options: &mut BuildOptions,
+        contributions: &mut ToolContributions,
     ) -> Result<BTreeMap<String, SelectedTool>, CallbackError> {
         let mut paths = self.placements;
         let mut selected = BTreeMap::new();
         for (key, plugin) in self.plugins {
             let stage = plugins.prepare_load(&key, HostPlugin(plugin.instance))?;
             let snapshot = stage.candidate().expect("loaded tool plugin");
-            let mut discovered = SelectedTool::discover([snapshot])?;
+            let mut discovered = SelectedTool::discover([snapshot.clone()])?;
             for (name, resources) in plugin.selected {
                 let mut tool = discovered.remove(&name).ok_or_else(|| {
                     std::io::Error::other(format!("selected tool offer missing: {name}"))
@@ -134,6 +167,9 @@ impl RegisteredEnvironment {
                 {
                     return Err(std::io::Error::other("duplicate tool placement").into());
                 }
+                contributions
+                    .entries
+                    .push((environment.into(), name.clone(), snapshot.clone()));
                 if selected.insert(name, tool).is_some() {
                     return Err(std::io::Error::other("duplicate tool name in environment").into());
                 }
