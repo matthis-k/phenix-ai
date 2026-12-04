@@ -1,18 +1,14 @@
-//! Provider-facing JSON for the Linux workspace tools. Selecting these
-//! codecs describes values; it never creates or grants access to a tool.
-use crate::{Codec, CodecContribution};
-use phenix_plugin::{Failure, PluginInstance, Registrar};
+//! JSON integration for the Linux workspace tools.
+use super::{Codec, with_codecs};
+use phenix_agent::local::workspace::edit::{create_tool, edit_tool};
+use phenix_plugin::PluginInstance;
 
-pub const CODECS: [&str; 2] = ["workspace-edit", "workspace-create"];
+pub fn edit() -> impl PluginInstance {
+    with_codecs(edit_tool(), [workspace_edit_codec()])
+}
 
-/// Optional JSON companion to the native writable workspace tools.
-pub struct WorkspaceCodecs;
-
-impl PluginInstance for WorkspaceCodecs {
-    fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
-        registrar.add(CodecContribution::new(CODECS[0], workspace_edit_codec()))?;
-        registrar.add(CodecContribution::new(CODECS[1], workspace_create_codec()))
-    }
+pub fn create() -> impl PluginInstance {
+    with_codecs(create_tool(), [workspace_create_codec()])
 }
 
 fn workspace_edit_codec() -> Codec {

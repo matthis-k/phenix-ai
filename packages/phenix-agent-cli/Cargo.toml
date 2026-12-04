@@ -20,4 +20,3 @@ phenix-storage = { path = "../phenix-storage" }
 zeroize = "1"
 
 serde_json = "1"
-phenix-plugin = { path = "../phenix-plugins" }

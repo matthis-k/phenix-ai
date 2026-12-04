@@ -199,27 +199,6 @@ impl LocalFiles {
             BTreeMap::from([(READ_TEXT.into(), resources)]),
         ))
     }
-
-    fn codecs(&self) -> Result<Codecs, Box<dyn Error + Send + Sync>> {
-        let mut codecs = Codecs::new();
-        if !self.files.is_empty() || self.workspace.is_some() {
-            codecs.register(phenix_provider_json::text())?;
-        }
-        #[cfg(target_os = "linux")]
-        if self.writable {
-            use phenix_provider_json::workspace::{CODECS, WorkspaceCodecs};
-            let mut catalog = phenix_plugin::PluginCatalog::new();
-            let key = catalog.register("phenix-tools.env.local.workspace-json", |()| {
-                Ok(WorkspaceCodecs)
-            })?;
-            let mut plugins = catalog.instance();
-            let selected = plugins.load(&key, ())?;
-            for id in CODECS {
-                codecs.register_selected(&selected, id)?;
-            }
-        }
-        Ok(codecs)
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -239,20 +218,18 @@ fn workspace_environment(
     if !writable {
         return Ok(environment);
     }
-    use phenix_agent::local::workspace::edit::{
-        CREATE, EDIT, EditableWorkspace, WRITABLE, create_tool, edit_tool,
-    };
+    use phenix_agent::local::workspace::edit::{CREATE, EDIT, EditableWorkspace, WRITABLE};
     let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
     Ok(environment
         .with_plugin(
             "phenix-tools.env.local.workspace-edit",
-            edit_tool(),
+            phenix_provider_json::workspace::edit(),
             BTreeMap::from([(EDIT.into(), resources.clone())]),
         )
         .with_plugin(
             "phenix-tools.env.local.workspace-create",
-            create_tool(),
+            phenix_provider_json::workspace::create(),
             BTreeMap::from([(CREATE.into(), resources)]),
         ))
 }
@@ -330,6 +307,12 @@ fn run_acp_read_fixture(
     })
 }
 
+fn chat_codecs(tools: &harness::ToolContributions) -> Result<Codecs, phenix_graph::Failure> {
+    let mut defaults = Codecs::new();
+    defaults.register(phenix_provider_json::text())?;
+    defaults.with_selected(tools)
+}
+
 fn chat_host(
     endpoint: ChatEndpoint,
     conversation: &Conversation,
@@ -341,19 +324,23 @@ fn chat_host(
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let credentials = credentials::source(credential_source)?;
     let environment = files.environment()?;
-    let codecs = files.codecs()?;
-    harness::try_compose(
-        |context| {
+    let models = harness::Models::new().try_with_tool_contributions(
+        harness::DEFAULT_MODEL_PLUGIN,
+        |context, tools| {
             phenix_provider_openai::chat_provider(
                 endpoint,
-                model.to_owned(),
+                model,
                 conversation.context(context.clone()),
                 credentials,
-                codecs,
+                chat_codecs(tools)?,
                 provider_limits,
             )
-            .map_err(|error| io::Error::other(error.to_string()).into())
+            .map_err(|error| error.into())
         },
+    );
+    harness::compose_selected(
+        models,
+        Default::default(),
         environment,
         BTreeMap::new(),
         composition,
@@ -688,27 +675,26 @@ mod workspace_tests {
         std::fs::write(root.join("source"), "ungranted").unwrap();
 
         for (grants, writable) in [(&read, false), (&write, true)] {
-            let host = harness::compose(
-                |context| {
+            let models = harness::Models::new().try_with_tool_contributions(
+                harness::DEFAULT_MODEL_PLUGIN,
+                |context, contributions| {
                     let tools = &context.tools["local"];
                     assert_eq!(tools.contains_key(EDIT), writable);
                     assert_eq!(tools.contains_key("workspace-create"), writable);
                     assert!(tools.contains_key(READ));
-                    let codecs = grants.codecs().unwrap();
-                    if !writable {
-                        assert!(
-                            codecs
-                                .get(&context.tools["local"][READ].arguments)
-                                .is_some()
-                        );
-                        assert!(
-                            codecs
-                                .get(&<Edit as phenix_graph::ContractValue>::schema())
-                                .is_none()
-                        );
-                    }
-                    codecs.bind(&context.tools).unwrap();
-                    MockModel {
+                    let codecs = chat_codecs(contributions)?;
+                    codecs.bind(&context.tools)?;
+                    assert_eq!(
+                        codecs
+                            .for_tool(
+                                "local",
+                                EDIT,
+                                &<Edit as phenix_graph::ContractValue>::schema()
+                            )
+                            .is_some(),
+                        writable,
+                    );
+                    Ok(MockModel {
                         tool_by_prompt: [
                             ("read".into(), READ.into()),
                             ("edit".into(), EDIT.into()),
@@ -727,8 +713,12 @@ mod workspace_tests {
                         ]
                         .into(),
                         ..Default::default()
-                    }
+                    })
                 },
+            );
+            let host = harness::compose_selected(
+                models,
+                Default::default(),
                 grants.environment().unwrap(),
                 BTreeMap::new(),
                 Composition::default(),

@@ -2,12 +2,17 @@
 //! A native wire schema is not a JSON Schema; neither is inferred from the other.
 //! No graph authority, plugin selection, or network protocol lives here.
 
-use phenix_agent::{ToolValue, model::context::ToolCatalog, tools::ToolDescriptor};
+use phenix_agent::{
+    ToolValue,
+    harness::ToolContributions,
+    model::context::ToolCatalog,
+    tools::{Tool, ToolDescriptor},
+};
 use phenix_graph::{ContractValue, Failure, Schema};
-use phenix_plugin::{Contribution, PluginSnapshot};
+use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSnapshot, Registrar};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(target_os = "linux")]
 pub mod workspace;
@@ -22,8 +27,8 @@ pub struct Codec {
     json_schema: Value,
     decode: Arc<Decode>,
     encode: Arc<Encode>,
-    // Dropped after the callbacks; a detached codec still owns its revision.
-    lease: Option<Arc<dyn Send + Sync>>,
+    // Drop callbacks before releasing any revision whose code they use.
+    leases: Vec<Arc<dyn Send + Sync>>,
 }
 
 impl Codec {
@@ -33,11 +38,11 @@ impl Codec {
         encode: impl Fn(T) -> Result<Value, Failure> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            leases: Vec::new(),
             native: T::schema(),
             json_schema,
             decode: Arc::new(move |value| decode(value).map(|value| ToolValue::new(&value))),
             encode: Arc::new(move |value| encode(value.decode::<T>()?)),
-            lease: None,
         }
     }
 
@@ -62,17 +67,17 @@ impl Codec {
     }
 
     pub fn decode(&self, value: Value) -> Result<ToolValue, Failure> {
-        (self.decode)(value).map_err(|error| self.lease_failure(error))
+        (self.decode)(value).map_err(|error| self.retain(error))
     }
 
     pub fn encode(&self, value: &ToolValue) -> Result<Value, Failure> {
-        (self.encode)(value).map_err(|error| self.lease_failure(error))
+        (self.encode)(value).map_err(|error| self.retain(error))
     }
-    fn lease_failure(&self, error: Failure) -> Failure {
-        match &self.lease {
-            Some(lease) => error.with_lease(lease.clone()),
-            None => error,
-        }
+
+    fn retain(&self, failure: Failure) -> Failure {
+        self.leases
+            .iter()
+            .fold(failure, |error, lease| error.with_lease(lease.clone()))
     }
 }
 
@@ -82,33 +87,62 @@ pub fn text() -> Codec {
     Codec::serde::<String>(json!({"type": "string"}))
 }
 
-/// A JSON mapping offered by a plugin. IDs identify contributions, while
-/// registration conflicts are checked by the complete native schema.
+/// JSON mappings under a host-selected ID. A tool can use its offer ID
+/// to attach scoped mappings to the same plugin revision.
+#[derive(Clone)]
 pub struct CodecContribution {
     id: String,
-    codec: Codec,
+    codecs: Vec<Codec>,
 }
 
 impl CodecContribution {
-    pub fn new(id: impl Into<String>, codec: Codec) -> Self {
+    pub fn new(id: impl Into<String>, codecs: impl IntoIterator<Item = Codec>) -> Self {
         Self {
             id: id.into(),
-            codec,
+            codecs: codecs.into_iter().collect(),
         }
+    }
+
+    fn leased(handle: ContributionHandle<Self>) -> Vec<Codec> {
+        let handle = Arc::new(handle);
+        handle
+            .codecs
+            .iter()
+            .cloned()
+            .map(|mut codec| {
+                codec.leases.push(handle.clone());
+                codec
+            })
+            .collect()
     }
 }
 
 impl Contribution for CodecContribution {
     const KIND: &'static str = "provider-json.codec";
-
     fn id(&self) -> &str {
         &self.id
     }
 }
 
+/// Publish a standard tool and its JSON adapters in one revision.
+pub fn with_codecs(tool: Tool, codecs: impl IntoIterator<Item = Codec>) -> impl PluginInstance {
+    struct IntegratedTool(Tool, CodecContribution);
+    impl PluginInstance for IntegratedTool {
+        fn contribute(&self, into: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+            let mut bundle = Registrar::new(into.owner())?;
+            self.0.contribute(&mut bundle)?;
+            bundle.add(self.1.clone())?;
+            into.merge(bundle.finish())
+        }
+    }
+    let package = CodecContribution::new(tool.name(), codecs);
+    IntegratedTool(tool, package)
+}
+
 #[derive(Clone, Default)]
 pub struct Codecs {
     codecs: Vec<Codec>,
+    tools: BTreeMap<String, BTreeMap<String, Vec<Codec>>>,
 }
 
 impl Codecs {
@@ -117,15 +151,11 @@ impl Codecs {
     }
 
     pub fn register(&mut self, codec: Codec) -> Result<(), Failure> {
-        if self.get(codec.native()).is_some() {
-            return Err(fail("duplicate JSON codec for native tool schema"));
-        }
-        self.codecs.push(codec);
-        Ok(())
+        Self::insert(&mut self.codecs, [codec], None)
     }
 
-    /// Bind one host-selected contribution from an exact plugin revision.
-    /// This does not select, activate or grant a native tool.
+    /// Register a standalone integration chosen by the host. A conflict rejects
+    /// the complete contribution. Binding codecs never grants a tool.
     pub fn register_selected(
         &mut self,
         snapshot: &PluginSnapshot,
@@ -133,16 +163,77 @@ impl Codecs {
     ) -> Result<(), Failure> {
         let handle = snapshot
             .bind::<CodecContribution>(id, |_| Ok(()))
-            .map_err(|cause| Failure::external("could not bind selected JSON codec", cause))?;
-        let mut codec = handle.codec.clone();
-        let lease = Arc::new(handle);
-        // Retain any prior revision if an integration re-offers a leased codec.
-        codec.lease = Some(Arc::new((codec.lease.take(), lease)));
-        self.register(codec)
+            .map_err(|error| Failure::external("could not bind selected JSON codec", error))?;
+        Self::insert(&mut self.codecs, CodecContribution::leased(handle), None)
     }
 
     pub fn get(&self, schema: &Schema) -> Option<&Codec> {
         self.codecs.iter().find(|codec| codec.native() == schema)
+    }
+
+    /// Bind adapters from the chosen offers. A scoped mapping takes precedence
+    /// over a host-wide mapping for the same schema.
+    pub fn with_selected(mut self, tools: &ToolContributions) -> Result<Self, Failure> {
+        for entry in tools.iter::<CodecContribution>() {
+            let (environment, name, contribution) = entry
+                .map_err(|error| Failure::external("could not bind selected JSON codec", error))?;
+            self.insert_for(environment, name, CodecContribution::leased(contribution))?;
+        }
+        Ok(self)
+    }
+
+    /// Retain a scoped mapping explicitly, including for historical data.
+    pub fn register_for(
+        &mut self,
+        environment: &str,
+        name: &str,
+        codec: Codec,
+    ) -> Result<(), Failure> {
+        self.insert_for(environment, name, [codec])
+    }
+
+    fn insert_for(
+        &mut self,
+        environment: &str,
+        name: &str,
+        codecs: impl IntoIterator<Item = Codec>,
+    ) -> Result<(), Failure> {
+        let entries = self
+            .tools
+            .entry(environment.into())
+            .or_default()
+            .entry(name.into())
+            .or_default();
+        Self::insert(entries, codecs, Some((environment, name)))
+    }
+
+    fn insert(
+        entries: &mut Vec<Codec>,
+        codecs: impl IntoIterator<Item = Codec>,
+        scope: Option<(&str, &str)>,
+    ) -> Result<(), Failure> {
+        let previous = entries.len();
+        for codec in codecs {
+            if entries.iter().any(|entry| entry.native() == codec.native()) {
+                entries.truncate(previous);
+                return Err(match scope {
+                    Some((environment, name)) => {
+                        fail(format!("duplicate JSON codec for {environment}/{name}"))
+                    }
+                    None => fail("duplicate JSON codec for native tool schema"),
+                });
+            }
+            entries.push(codec);
+        }
+        Ok(())
+    }
+
+    pub fn for_tool(&self, environment: &str, name: &str, schema: &Schema) -> Option<&Codec> {
+        self.tools
+            .get(environment)
+            .and_then(|tools| tools.get(name))
+            .and_then(|codecs| codecs.iter().find(|codec| codec.native() == schema))
+            .or_else(|| self.get(schema))
     }
 
     /// Resolve only the selected model-visible tools, preserving environment
@@ -155,10 +246,10 @@ impl Codecs {
                     return Err(fail("inconsistent selected tool identity"));
                 }
                 let arguments = self
-                    .get(&descriptor.arguments)
+                    .for_tool(environment, name, &descriptor.arguments)
                     .ok_or_else(|| fail(format!("missing argument codec: {environment}/{name}")))?;
                 let result = self
-                    .get(&descriptor.result)
+                    .for_tool(environment, name, &descriptor.result)
                     .ok_or_else(|| fail(format!("missing result codec: {environment}/{name}")))?;
                 bindings.push(Binding {
                     environment: environment.clone(),
@@ -218,8 +309,12 @@ mod tests {
         impl PluginInstance for Integration {
             fn contribute(&self, out: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
                 out.add(CodecContribution::new(
+                    "conflicting",
+                    [text(), Codec::serde::<i64>(json!({"type":"integer"}))],
+                ))?;
+                out.add(CodecContribution::new(
                     "number",
-                    Codec::new::<i64>(
+                    [Codec::new::<i64>(
                         json!({"type": "integer"}),
                         |value| value.as_i64().ok_or_else(|| fail("number required")),
                         |number| {
@@ -229,7 +324,7 @@ mod tests {
                                 Err(fail("negative result"))
                             }
                         },
-                    ),
+                    )],
                 ))
             }
         }
@@ -251,6 +346,8 @@ mod tests {
         assert!(codecs.get(&i64::schema()).is_none());
         codecs.register_selected(&selected, "number").unwrap();
         assert!(codecs.register_selected(&selected, "number").is_err());
+        assert!(codecs.register_selected(&selected, "conflicting").is_err());
+        assert!(codecs.get(&String::schema()).is_none());
         let next = loaded.reload(&key, drops.clone()).unwrap();
         assert!(!Arc::ptr_eq(
             selected.revision_identity(),
