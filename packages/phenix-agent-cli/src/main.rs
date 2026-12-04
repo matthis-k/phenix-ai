@@ -95,6 +95,35 @@ struct LocalFiles {
     commands: BTreeMap<String, Vec<String>>,
 }
 
+/// Open a launcher grant once. Workspace roots must be real directories.
+/// An explicitly named file alias may follow a symlink to a regular file.
+fn open_grant(path: &Path, directory: bool) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        if directory {
+            flags |= OFlags::DIRECTORY | OFlags::NOFOLLOW;
+        }
+        File::from(open(path, flags, Mode::empty())?)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        if directory && !std::fs::symlink_metadata(path)?.is_dir() {
+            return Err(io::Error::other("workspace root must be a real directory"));
+        }
+        File::open(path)?
+    };
+    let metadata = file.metadata()?;
+    if directory && !metadata.is_dir() {
+        return Err(io::Error::other("workspace root must be a directory"));
+    }
+    if !directory && !metadata.is_file() {
+        return Err(io::Error::other("file grant must target a regular file"));
+    }
+    Ok(file)
+}
+
 impl LocalFiles {
     fn parse(specs: &[String]) -> io::Result<Self> {
         let mut files = BTreeMap::new();
@@ -117,14 +146,7 @@ impl LocalFiles {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
                 }
-                if !std::fs::symlink_metadata(path)?.is_dir() {
-                    return Err(io::Error::other("workspace root must be a real directory"));
-                }
-                let root = File::open(path)?;
-                if !root.metadata()?.is_dir() {
-                    return Err(io::Error::other("workspace root changed type"));
-                }
-                workspace = Some(root);
+                workspace = Some(open_grant(Path::new(path), true)?);
                 writable = alias == "workspace-write";
                 continue;
             }
@@ -139,13 +161,7 @@ impl LocalFiles {
             {
                 return Err(io::Error::other("invalid or duplicate file grant"));
             }
-            if !std::fs::metadata(path)?.is_file() {
-                return Err(io::Error::other("file grant must target a regular file"));
-            }
-            let file = File::open(path)?;
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other("file grant changed type"));
-            }
+            let file = open_grant(Path::new(path), false)?;
             let identity = sessions::file_key(&file, Path::new(path))?;
             files.insert(alias.to_owned(), identity);
             opened.insert(alias.to_owned(), file);
@@ -684,6 +700,18 @@ mod workspace_tests {
         std::fs::write(root.join("source"), "original").unwrap();
         let read = LocalFiles::parse(&[format!("workspace={}", root.display())]).unwrap();
         let write = LocalFiles::parse(&[format!("workspace-write={}", root.display())]).unwrap();
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(LocalFiles::parse(&[format!("workspace={}", link.display())]).is_err());
+        assert_eq!(
+            read.workspace_key(Some(&link), None).unwrap(),
+            read.workspace_key(Some(&root), None).unwrap()
+        );
+        assert!(
+            read.workspace_key(Some(&root.join("source")), None)
+                .is_err()
+        );
+        assert!(LocalFiles::parse(&[format!("note={}/source", link.display())]).is_ok());
         std::fs::rename(&root, &moved).unwrap();
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("source"), "ungranted").unwrap();

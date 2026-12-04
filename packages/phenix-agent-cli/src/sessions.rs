@@ -60,42 +60,46 @@ impl Codec for BindingCodec {
     }
 }
 
+#[cfg(unix)]
+fn unix_file_key(metadata: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("file:{}:{}", metadata.dev(), metadata.ino())
+}
+
+#[cfg(not(unix))]
+fn path_key(path: &Path) -> io::Result<String> {
+    Ok(format!(
+        "path:{}",
+        path.canonicalize()?
+            .to_str()
+            .ok_or_else(|| io::Error::other("non-UTF8 workspace"))?
+    ))
+}
+
 pub(super) fn file_key(file: &File, _path: &Path) -> io::Result<String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let meta = file.metadata()?;
-        Ok(format!("file:{}:{}", meta.dev(), meta.ino()))
+        Ok(unix_file_key(&file.metadata()?))
     }
     #[cfg(not(unix))]
     {
         let _ = file;
-        Ok(format!(
-            "path:{}",
-            _path
-                .canonicalize()?
-                .to_str()
-                .ok_or_else(|| io::Error::other("non-UTF8 workspace"))?
-        ))
+        path_key(_path)
     }
 }
 
 fn directory_key(path: &Path) -> io::Result<String> {
-    if !path.is_dir() {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_dir() {
         return Err(io::Error::other("workspace must be a directory"));
     }
     #[cfg(unix)]
     {
-        file_key(&File::open(path)?, path)
+        Ok(unix_file_key(&metadata))
     }
     #[cfg(not(unix))]
     {
-        Ok(format!(
-            "path:{}",
-            path.canonicalize()?
-                .to_str()
-                .ok_or_else(|| io::Error::other("non-UTF8 workspace"))?
-        ))
+        path_key(path)
     }
 }
 
