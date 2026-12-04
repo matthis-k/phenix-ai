@@ -18,5 +18,9 @@ phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
 phenix-storage = { path = "../phenix-storage" }
 zeroize = "1"
+sha2 = "0.10"
 
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }

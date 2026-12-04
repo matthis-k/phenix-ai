@@ -239,3 +239,63 @@ fn launcher_turn_limits_reach_ordinary_acp_sessions() {
             .all(|notice| notice["update"]["sessionUpdate"] != "tool_call")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_identity_is_checked_before_live_or_restarted_replay() {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    let root = std::env::temp_dir().join(format!("phenix-bound-acp-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let original = root.join("original");
+    let other = root.join("other");
+    let moved = root.join("moved");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&other).unwrap();
+    let start = |profile| {
+        let mut client = Client::with_args(&["acp-fake", profile, root.to_str().unwrap()]);
+        let (response, _) = client.request(
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        );
+        assert!(response["result"].is_object());
+        client
+    };
+    let mut client = start("local");
+    let (new, _) = client.request(2, "session/new", json!({"cwd":original,"mcpServers":[]}));
+    let id = new["result"]["sessionId"].as_str().unwrap();
+    let (done, _) = client.request(
+        3,
+        "session/prompt",
+        json!({"sessionId":id,"prompt":[{"type":"text","text":"private history"}]}),
+    );
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+    let load = |client: &mut Client, cwd: &std::path::Path, permitted| {
+        let (res, notices) = client.request(
+            4,
+            "session/load",
+            json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
+        );
+        if permitted {
+            assert!(res["result"].is_object(), "{res}");
+            assert!(
+                notices
+                    .iter()
+                    .any(|entry| entry["update"]["content"]["text"] == "private history")
+            );
+        } else {
+            assert!(res["error"].is_object(), "{res}");
+            assert!(notices.is_empty());
+        }
+    };
+    load(&mut client, &other, false);
+    fs::rename(&original, &moved).unwrap();
+    load(&mut client, &moved, true);
+    drop(client);
+    load(&mut start("advanced"), &moved, false);
+    let mut restarted = start("local");
+    load(&mut restarted, &other, false);
+    load(&mut restarted, &moved, true);
+    drop(restarted);
+    fs::remove_dir_all(root).unwrap();
+}

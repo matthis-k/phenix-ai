@@ -9,7 +9,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     if path == ":memory:" || !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("recovery requires an existing conversation database").into());
     }
-    let history = super::history(path)?;
+    let history = super::history(path, None, false)?;
     let records = history.recoveries()?;
     match (action.as_str(), args) {
         ("list", [_, _]) => {

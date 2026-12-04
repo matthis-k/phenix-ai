@@ -13,4 +13,5 @@ phenix-kernel = { path = "../phenix-kernel" }
 phenix-plugin = { path = "../phenix-plugins" }
 
 [dev-dependencies]
+serde_json = "1"
 phenix-storage = { path = "../phenix-storage" }

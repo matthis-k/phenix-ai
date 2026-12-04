@@ -5,14 +5,15 @@ use acp::schema::{
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
         LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
-        PromptRequest, PromptResponse,
+        PromptRequest,
     },
 };
 use acp::{Agent, Client, ConnectionTo, Responder};
 use agent_client_protocol as acp;
 use futures::SinkExt;
-use phenix_agent::frontend::worker::JobWorker;
+mod session;
 use phenix_kernel::CallbackError;
+use session::SessionDriver;
 use std::{
     collections::BTreeMap,
     io::{self, BufRead},
@@ -26,18 +27,20 @@ use std::{
 };
 
 type Peer = ConnectionTo<Client>;
-type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
+type Sessions = Arc<Mutex<BTreeMap<String, SessionDriver>>>;
+
+fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
+    Ok(sessions
+        .lock()
+        .map_err(|_| internal("session registry unavailable"))?
+        .get(id)
+        .cloned())
+}
 
 enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
-    Prompt(
-        PromptRequest,
-        Responder<PromptResponse>,
-        Peer,
-        Arc<AtomicBool>,
-    ),
 }
 
 impl Command {
@@ -46,7 +49,6 @@ impl Command {
             Self::Initialize(_, reply) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
-            Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
         }
     }
 }
@@ -138,18 +140,27 @@ fn valid_id(id: &str) -> bool {
 /// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
     restorable: bool,
-    mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
+    make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
 ) -> Result<(), CallbackError> {
-    let mut worker = JobWorker::new()?;
+    serve_on(restorable, workspace_key, make_session, stdio)
+}
+
+pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
+    restorable: bool,
+    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
+    mut make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
+    transport: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
+) -> Result<(), CallbackError> {
+    let sessions: Sessions = Default::default();
+    let mut drivers = Vec::new();
     let (tx, rx) = sync_channel(16);
-    let pending: Pending = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
     let initialize = tx.clone();
     let new = tx.clone();
     let load = tx.clone();
-    let prompt = tx.clone();
-    let admission = pending.clone();
-    let cancellation = pending.clone();
+    let admission = sessions.clone();
+    let cancellation = sessions.clone();
     let on_close = closed.clone();
     let connection = Agent
         .builder()
@@ -173,34 +184,19 @@ pub fn serve(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: PromptRequest, reply, peer| {
-                let flag = Arc::new(AtomicBool::new(false));
-                let mut slot = admission
-                    .lock()
-                    .map_err(|_| internal("admission unavailable"))?;
-                if slot.is_some() {
-                    return reply.respond_with_error(invalid("another prompt is active"));
-                }
-                *slot = Some((request.session_id.to_string(), flag.clone()));
-                match prompt.try_send(Command::Prompt(request, reply, peer, flag)) {
-                    Ok(()) => Ok(()),
-                    Err(TrySendError::Full(command) | TrySendError::Disconnected(command)) => {
-                        *slot = None;
-                        command.reject(internal("ACP host unavailable or busy"))
-                    }
-                }
+            async move |request: PromptRequest, reply, peer| match lookup(
+                &admission,
+                &request.session_id.to_string(),
+            )? {
+                Some(session) => session.prompt(request, reply, peer),
+                None => reply.respond_with_error(invalid("unknown session")),
             },
             acp::on_receive_request!(),
         )
         .on_receive_notification(
             async move |notice: CancelNotification, _peer| {
-                let slot = cancellation
-                    .lock()
-                    .map_err(|_| internal("admission unavailable"))?;
-                if let Some((session, flag)) = slot.as_ref()
-                    && session == &notice.session_id.to_string()
-                {
-                    flag.store(true, Ordering::Release);
+                if let Some(session) = lookup(&cancellation, &notice.session_id.to_string())? {
+                    session.cancel()?;
                 }
                 Ok(())
             },
@@ -212,18 +208,37 @@ pub fn serve(
         });
     let wire_closed = closed.clone();
     let wire = std::thread::spawn(move || {
-        let result = futures::executor::block_on(connection.connect_to(stdio(wire_closed.clone())))
-            .map_err(|_| io::Error::other("ACP transport failed"));
+        let result =
+            futures::executor::block_on(connection.connect_to(transport(wire_closed.clone())))
+                .map_err(|_| io::Error::other("ACP transport failed"));
         wire_closed.store(true, Ordering::Release);
         result
     });
     let mut initialized = false;
-    let mut sessions = BTreeMap::<String, Session>::new();
     let mut next = 0_u64;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
+    let mut open = |action, id: &str, workspace: String| -> Result<SessionDriver, CallbackError> {
+        // Only this command thread adds sessions. No plugin code runs under the registry lock.
+        if sessions
+            .lock()
+            .map_err(|_| io::Error::other("session registry unavailable"))?
+            .len()
+            >= 32
+        {
+            return Err(io::Error::other("session capacity reached").into());
+        }
+        let session = make_session(action, id, &workspace)?;
+        let (driver, handle) = SessionDriver::start(session, workspace, closed.clone())?;
+        sessions
+            .lock()
+            .map_err(|_| io::Error::other("session registry unavailable"))?
+            .insert(id.into(), driver.clone());
+        drivers.push(handle);
+        Ok(driver)
+    };
     while !closed.load(Ordering::Acquire) {
         let command = match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(command) => command,
@@ -244,8 +259,7 @@ pub fn serve(
             Command::New(request, reply) => {
                 let result = if !initialized {
                     Err(invalid("initialize required"))
-                } else if sessions.len() >= 32
-                    || !request.cwd.is_absolute()
+                } else if !request.cwd.is_absolute()
                     || !request.mcp_servers.is_empty()
                     || !request.additional_directories.is_empty()
                 {
@@ -255,18 +269,16 @@ pub fn serve(
                 } else {
                     next += 1;
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
-                    make_session(SessionAction::Create, &id, &request.cwd)
-                        .map_err(|_| internal("session creation failed"))
-                        .map(|session| {
-                            sessions.insert(id.clone(), session);
-                            NewSessionResponse::new(id)
-                        })
+                    workspace_key(&request.cwd)
+                        .and_then(|workspace| open(SessionAction::Create, &id, workspace))
+                        .map_err(|_| invalid("session creation failed for this workspace"))
+                        .map(|_| NewSessionResponse::new(id))
                 };
                 let _ = reply.respond_with_result(result);
             }
             Command::Load(request, reply, peer) => {
                 let id = request.session_id.to_string();
-                let result = (|| -> acp::Result<LoadSessionResponse> {
+                let result = (|| -> acp::Result<SessionDriver> {
                     if !initialized || !restorable || !valid_id(&id) {
                         return Err(invalid("session load unavailable"));
                     }
@@ -276,42 +288,32 @@ pub fn serve(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
-                    if let Some(session) = sessions.get(&id) {
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                    } else {
-                        if sessions.len() >= 32 {
-                            return Err(invalid("session limit"));
+                    let workspace = workspace_key(&request.cwd)
+                        .map_err(|_| invalid("workspace unavailable"))?;
+                    if let Some(driver) = lookup(&sessions, &id)? {
+                        if driver.workspace != workspace {
+                            return Err(invalid("session workspace mismatch"));
                         }
-                        let session = make_session(SessionAction::Load, &id, &request.cwd)
-                            .map_err(|_| invalid("session unavailable"))?;
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                        sessions.insert(id, session);
+                        return Ok(driver);
                     }
-                    Ok(LoadSessionResponse::new())
+                    open(SessionAction::Load, &id, workspace)
+                        .map_err(|_| invalid("session unavailable for this configuration"))
                 })();
-                let _ = reply.respond_with_result(result);
-            }
-            Command::Prompt(request, reply, peer, flag) => {
-                let result = if !initialized {
-                    Err(invalid("initialize required"))
-                } else if let Some(session) = sessions.get_mut(&request.session_id.to_string()) {
-                    session.prompt(
-                        request,
-                        &mut worker,
-                        || closed.load(Ordering::Acquire) || flag.load(Ordering::Acquire),
-                        |update| peer.send_notification(update),
-                    )
-                } else {
-                    Err(invalid("unknown session"))
+                let _ = match result {
+                    Ok(driver) => driver.replay(id, reply, peer),
+                    Err(error) => reply.respond_with_error(error),
                 };
-                if let Ok(mut slot) = pending.lock() {
-                    *slot = None;
-                }
-                let _ = reply.respond_with_result(result);
             }
         }
     }
-    drop(sessions);
+    closed.store(true, Ordering::Release);
+    sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+    for driver in drivers {
+        let _ = driver.join();
+    }
     drop(tx);
     drop(rx);
     wire.join()

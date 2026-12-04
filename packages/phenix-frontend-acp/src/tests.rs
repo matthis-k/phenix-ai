@@ -484,3 +484,97 @@ fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
         assert_eq!(session.history.load().unwrap()[0].assistant.len(), expected);
     }
 }
+
+#[test]
+fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
+    use serde_json::{Value as Json, json};
+    use std::{io, sync::Mutex};
+
+    let (mut client, incoming) = futures::channel::mpsc::channel(16);
+    let (outgoing, messages) = std::sync::mpsc::channel();
+    let (started, running) = channel();
+    let (release, gate) = channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
+    let server = std::thread::spawn(move || {
+        transport::serve_on(
+            true,
+            |_| Ok("workspace".into()),
+            move |_, _, _| {
+                let started = started.clone();
+                let gate = gate.clone();
+                let history = memory_history();
+                let host = harness::compose(
+                    |_| MockModel {
+                        tool_by_prompt: [("wait".into(), "wait".into())].into(),
+                        ..Default::default()
+                    },
+                    Environment::new().with_tool(Tool::new("wait", move |_: String| {
+                        started.send(()).map_err(|e| e.to_string())?;
+                        gate.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(15))
+                            .map_err(|e| e.to_string())?;
+                        Ok("released".to_owned())
+                    })),
+                    BTreeMap::new(),
+                    Composition {
+                        extensions: vec![history.extension(), extension()],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(Session::new(host, history, TurnLimits::default()))
+            },
+            move |_| {
+                let sink = futures::sink::unfold(outgoing, |sender, line: String| async move {
+                    sender.send(line).map_err(io::Error::other)?;
+                    Ok::<_, io::Error>(sender)
+                });
+                acp::Lines::new(sink, incoming)
+            },
+        )
+    });
+    let mut send = |id: Option<u64>, method: &str, params: Json| {
+        let mut frame = json!({"jsonrpc":"2.0", "method":method, "params":params});
+        if let Some(id) = id {
+            frame["id"] = json!(id);
+        }
+        client.try_send(Ok(frame.to_string())).unwrap();
+    };
+    let reply = |id| loop {
+        let line = messages.recv_timeout(Duration::from_secs(5)).unwrap();
+        let msg: Json = serde_json::from_str(&line).unwrap();
+        if msg.get("id").is_some() {
+            assert_eq!(msg["id"], json!(id));
+            break msg;
+        }
+        assert_eq!(msg["method"], "session/update");
+    };
+    send(
+        Some(1),
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+    );
+    assert_eq!(reply(1)["result"]["protocolVersion"], 1);
+    let mut open = |id| {
+        send(Some(id), "session/new", json!({"cwd":"/","mcpServers":[]}));
+        reply(id)["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = open(2);
+    let b = open(3);
+    let prompt = |session: &str, text: &str| json!({"sessionId":session,"prompt":[{"type":"text","text":text}]});
+    send(Some(4), "session/prompt", prompt(&a, "wait"));
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    send(Some(5), "session/prompt", prompt(&a, "duplicate"));
+    assert!(reply(5)["error"].is_object());
+    send(None, "session/cancel", json!({"sessionId":b}));
+    send(Some(6), "session/prompt", prompt(&b, "fast"));
+    assert_eq!(reply(6)["result"]["stopReason"], "end_turn");
+    send(None, "session/cancel", json!({"sessionId":a}));
+    assert_eq!(reply(4)["result"]["stopReason"], "cancelled");
+    release.send(()).unwrap();
+    drop(client);
+    server.join().unwrap().unwrap();
+}

@@ -1395,7 +1395,9 @@ dependencies = [
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-storage",
+ "rustix",
  "serde_json",
+ "sha2 0.10.9",
  "zeroize",
 ]
 
@@ -1435,6 +1437,7 @@ dependencies = [
  "phenix-kernel",
  "phenix-plugin",
  "phenix-storage",
+ "serde_json",
 ]
 
 [[package]]
