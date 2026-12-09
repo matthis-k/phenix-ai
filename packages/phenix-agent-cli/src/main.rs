@@ -6,7 +6,10 @@ use phenix_agent::{
     harness::{self, Composition, Environment},
     local::{FILES, READ_TEXT, ReadableFiles, read_text},
     mock::MockModel,
-    model::fake::{self, FakeArguments},
+    model::{
+        fake::{self, FakeArguments},
+        selection::ModelSelection,
+    },
     tools::Tool,
 };
 mod credentials;
@@ -396,21 +399,32 @@ fn chat_host(
     composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
+    let owner = endpoint.plugin_id().to_owned();
     let bound = endpoint
-        .bind_account(credential_source, credentials::source(credential_source)?)
+        .bind_account(
+            providers::plugins(),
+            credential_source,
+            credentials::source(credential_source)?,
+        )
         .map_err(|error| io::Error::other(error.to_string()))?;
     let environment = files.environment()?;
     let codecs = files.codecs()?;
-    harness::try_compose(
-        |context| {
-            bound
-                .model(
-                    model,
-                    conversation.context(context.clone()),
-                    codecs,
-                    provider_limits,
-                )
-                .map_err(|error| io::Error::other(error.to_string()).into())
+    let models = harness::Models::new().try_with_provider(owner.clone(), |context| {
+        bound
+            .model(
+                providers::plugins(),
+                model,
+                conversation.context(context.clone()),
+                codecs,
+                provider_limits,
+            )
+            .map_err(|error| io::Error::other(error.to_string()).into())
+    });
+    harness::compose_selected(
+        models,
+        ModelSelection {
+            offer: Some(phenix_kernel::Key::new(owner, "model")),
+            ..Default::default()
         },
         environment,
         BTreeMap::new(),
@@ -554,14 +568,16 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
         let bound = endpoint
-            .bind_account(source, credentials::source(source)?)
+            .bind_account(providers::plugins(), source, credentials::source(source)?)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let catalog = bound
-            .discover(options.provider, || false)
+            .discover(providers::plugins(), options.provider, || false)
             .map_err(|error| io::Error::other(error.to_string()))?;
         println!(
             "{}",
             serde_json::json!({
+                "plugin": catalog.plugin,
+                "revision": catalog.revision,
                 "provider": catalog.provider,
                 "connection": catalog.connection,
                 "protocol": catalog.protocol,

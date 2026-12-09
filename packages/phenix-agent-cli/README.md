@@ -75,9 +75,10 @@ protocol selection and delegates model construction to the existing native
 `Model` contribution. Discovery is independently replaceable. Provider login
 and account lifecycle are separate from request authorization; this launcher
 still selects one credential source explicitly. The host binds that source to
-one selected provider, connection, protocol and local account label before
+one exact committed provider plugin revision, connection, protocol and local account label before
 model or discovery construction. Protocol adapters receive only a narrow
 request authority for relative routes within the connection, not raw secrets.
+New model and discovery construction rejects stale or foreign plugin revisions.
 The local label is not a remotely verified account identity and is not emitted
 by the CLI catalog command.
 
@@ -92,7 +93,8 @@ phenix-agent models opencode-go env:OPENCODE_GO_API_KEY
 phenix-agent models opencode-zen env:OPENCODE_API_KEY
 ```
 
-The command returns JSON with the provider, connection, protocol and sorted model IDs. The
+The command returns JSON with the plugin/revision, provider, connection,
+protocol and sorted model IDs. The
 catalog endpoint is fixed by the provider declaration, not derived from user or
 model input. Optional `--provider-timeout-seconds` and `--provider-response-bytes`
 apply to this request. A catalog response is an observation, not proof of

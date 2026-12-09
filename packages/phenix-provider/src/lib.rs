@@ -3,6 +3,7 @@
 use phenix_agent::model::{Model, context::ContextSource};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
+use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
 use phenix_provider_json::Codecs;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use url::Url;
@@ -14,6 +15,7 @@ fn fail(message: &str) -> Failure {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= 256
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -204,6 +206,7 @@ pub struct RequestTarget {
     url: Url,
     auth: Arc<dyn RequestAuthentication>,
     credential: Arc<dyn SecretSource>,
+    lease: ProviderLease,
 }
 
 impl RequestTarget {
@@ -212,7 +215,9 @@ impl RequestTarget {
     }
 
     pub fn authorize(&self) -> Result<Authorization, Failure> {
-        self.auth.authorize(&self.url, self.credential.as_ref())
+        self.auth
+            .authorize(&self.url, self.credential.as_ref())
+            .map_err(|error| error.with_lease(self.lease.clone()))
     }
 }
 
@@ -223,6 +228,7 @@ pub struct RequestAuthority {
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
     credential: Arc<dyn SecretSource>,
+    lease: ProviderLease,
 }
 
 impl RequestAuthority {
@@ -231,6 +237,7 @@ impl RequestAuthority {
             url: self.endpoint.resolve(relative)?,
             auth: self.auth.clone(),
             credential: self.credential.clone(),
+            lease: self.lease.clone(),
         })
     }
 }
@@ -267,6 +274,8 @@ pub trait ModelDiscovery: Send + Sync {
 }
 
 pub struct ModelCatalog {
+    pub plugin: String,
+    pub revision: u64,
     pub provider: String,
     pub connection: String,
     pub protocol: String,
@@ -301,6 +310,7 @@ impl ProtocolDefinition {
     }
 }
 
+#[derive(Clone)]
 pub struct ConnectionDefinition {
     id: String,
     endpoint: Endpoint,
@@ -332,6 +342,7 @@ impl ConnectionDefinition {
 }
 
 /// A declaration, not a loaded plugin instance or an authority token.
+#[derive(Clone)]
 pub struct ProviderDefinition {
     id: String,
     connections: Vec<ConnectionDefinition>,
@@ -377,8 +388,58 @@ impl ProviderDefinition {
         &self.id
     }
 
-    pub fn select(&self, connection: &str, protocol: &str) -> Result<SelectedProvider, Failure> {
-        let selected = self
+}
+
+impl Contribution for ProviderDefinition {
+    const KIND: &'static str = "agent.provider-definition";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl PluginInstance for ProviderDefinition {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+        registrar.add(self.clone())
+    }
+}
+
+type ProviderLease = Arc<ContributionHandle<ProviderDefinition>>;
+
+/// Host-selected description without credential authority. The handle pins the
+/// exact provider contribution; a name or revision number alone is not a lease.
+#[derive(Clone)]
+pub struct SelectedProvider {
+    plugin: String,
+    revision: u64,
+    provider: String,
+    connection: String,
+    endpoint: Endpoint,
+    auth: Arc<dyn RequestAuthentication>,
+    protocol: ProtocolDefinition,
+    lease: ProviderLease,
+}
+
+impl SelectedProvider {
+    /// Resolve only committed contributions from the host's live plugin set.
+    /// No implicit search across owners and no candidate-stage authority.
+    pub fn select(
+        plugins: &PluginSet,
+        plugin: &str,
+        provider: &str,
+        connection: &str,
+        protocol: &str,
+    ) -> Result<Self, Failure> {
+        let snapshot = plugins
+            .snapshots()
+            .find(|snapshot| snapshot.name() == plugin)
+            .ok_or_else(|| fail("provider plugin is not loaded"))?;
+        let lease = Arc::new(
+            snapshot
+                .get::<ProviderDefinition>(provider)
+                .ok_or_else(|| fail("provider contribution is not loaded"))?,
+        );
+        let selected = lease
             .connections
             .iter()
             .find(|candidate| candidate.id == connection)
@@ -388,34 +449,42 @@ impl ProviderDefinition {
             .iter()
             .find(|candidate| candidate.id == protocol)
             .ok_or_else(|| fail("unknown connection protocol"))?;
-        Ok(SelectedProvider {
-            provider: self.id.clone(),
+        Ok(Self {
+            plugin: plugin.into(),
+            revision: snapshot.revision(),
+            provider: provider.into(),
             connection: selected.id.clone(),
             endpoint: selected.endpoint.clone(),
             auth: selected.auth.clone(),
             protocol: protocol.clone(),
+            lease: lease.clone(),
         })
     }
-}
 
-/// Host-selected description without credential authority.
-#[derive(Clone)]
-pub struct SelectedProvider {
-    provider: String,
-    connection: String,
-    endpoint: Endpoint,
-    auth: Arc<dyn RequestAuthentication>,
-    protocol: ProtocolDefinition,
-}
+    fn require_current(&self, plugins: &PluginSet) -> Result<(), Failure> {
+        if plugins.snapshots().any(|snapshot| {
+            snapshot.name() == self.plugin
+                && Arc::ptr_eq(snapshot.revision_identity(), self.lease.revision_identity())
+        }) {
+            Ok(())
+        } else {
+            Err(fail("provider selection is stale or belongs to another host"))
+        }
+    }
 
-impl SelectedProvider {
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin
+    }
+
     /// Explicit host grant. The label identifies a local account slot, not a
     /// verified remote identity. No credentials are loaded during binding.
     pub fn bind_account(
         &self,
+        plugins: &PluginSet,
         account: &str,
         credential: Arc<dyn SecretSource>,
     ) -> Result<AccountBinding, Failure> {
+        self.require_current(plugins)?;
         if account.trim().is_empty() || account.chars().any(char::is_control) {
             return Err(fail("invalid local account identity"));
         }
@@ -426,6 +495,7 @@ impl SelectedProvider {
                 endpoint: self.endpoint.clone(),
                 auth: self.auth.clone(),
                 credential,
+                lease: self.lease.clone(),
             },
         })
     }
@@ -441,29 +511,55 @@ pub struct AccountBinding {
     authority: RequestAuthority,
 }
 
+/// The native model contribution keeps its declaration revision alive even
+/// when a protocol returns a model that does not retain RequestAuthority.
+pub struct BoundModel {
+    model: Model,
+    _lease: ProviderLease,
+}
+
+impl PluginInstance for BoundModel {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+        self.model.contribute(registrar)
+    }
+}
+
 impl AccountBinding {
     pub fn model(
         &self,
+        plugins: &PluginSet,
         model: &str,
         context: impl Into<ContextSource>,
         codecs: Codecs,
         limits: Limits,
-    ) -> Result<Model, Failure> {
-        self.selection.protocol.protocol.model(ModelBuild {
-            provider: self.selection.provider.clone(),
-            model: model.into(),
-            authority: self.authority.clone(),
-            context: context.into(),
-            codecs,
-            limits,
+    ) -> Result<BoundModel, Failure> {
+        self.selection.require_current(plugins)?;
+        let model = self
+            .selection
+            .protocol
+            .protocol
+            .model(ModelBuild {
+                provider: self.selection.provider.clone(),
+                model: model.into(),
+                authority: self.authority.clone(),
+                context: context.into(),
+                codecs,
+                limits,
+            })
+            .map_err(|error| error.with_lease(self.selection.lease.clone()))?;
+        Ok(BoundModel {
+            model,
+            _lease: self.selection.lease.clone(),
         })
     }
 
     pub fn discover(
         &self,
+        plugins: &PluginSet,
         limits: Limits,
         cancelled: impl Fn() -> bool,
     ) -> Result<ModelCatalog, Failure> {
+        self.selection.require_current(plugins)?;
         let discovery = self
             .selection
             .protocol
@@ -473,15 +569,19 @@ impl AccountBinding {
         if cancelled() {
             return Err(fail("model catalog request cancelled"));
         }
-        let models = discovery.discover(DiscoveryContext {
-            authority: &self.authority,
-            limits,
-            cancelled: &cancelled,
-        })?;
+        let models = discovery
+            .discover(DiscoveryContext {
+                authority: &self.authority,
+                limits,
+                cancelled: &cancelled,
+            })
+            .map_err(|error| error.with_lease(self.selection.lease.clone()))?;
         if cancelled() {
             return Err(fail("model catalog request cancelled"));
         }
         Ok(ModelCatalog {
+            plugin: self.selection.plugin.clone(),
+            revision: self.selection.revision,
             provider: self.selection.provider.clone(),
             connection: self.selection.connection.clone(),
             protocol: self.selection.protocol.id.clone(),
@@ -495,6 +595,19 @@ impl AccountBinding {
 mod tests {
     use super::*;
     use phenix_credentials::{MemorySecret, SecretStore};
+    use phenix_plugin::{PluginCatalog, PluginKey};
+
+    fn loaded(provider: ProviderDefinition) -> (PluginSet, PluginKey<ProviderDefinition>) {
+        let mut catalog = PluginCatalog::new();
+        let key = catalog.register("provider.custom", Ok).unwrap();
+        let mut plugins = catalog.instance();
+        plugins.load(&key, provider).unwrap();
+        (plugins, key)
+    }
+
+    fn select(plugins: &PluginSet) -> SelectedProvider {
+        SelectedProvider::select(plugins, "provider.custom", "custom", "api", "fixture").unwrap()
+    }
 
     struct Fixture;
 
@@ -577,11 +690,12 @@ mod tests {
             Fixture,
         )
         .unwrap();
-        let selected = provider.select("api", "fixture").unwrap();
+        let (plugins, _) = loaded(provider);
+        let selected = select(&plugins);
         let first = Arc::new(MemorySecret::new(Zeroizing::new("first".into())));
         let second = Arc::new(MemorySecret::new(Zeroizing::new("second".into())));
-        let a = selected.bind_account("a", first.clone()).unwrap();
-        let b = selected.bind_account("b", second).unwrap();
+        let a = selected.bind_account(&plugins, "a", first.clone()).unwrap();
+        let b = selected.bind_account(&plugins, "b", second).unwrap();
         for route in ["../other", "//evil.org", "https://evil.org"] {
             assert!(a.authority.target(route).is_err());
         }
@@ -598,6 +712,58 @@ mod tests {
         first.clear().unwrap();
         assert!(a_target.authorize().is_err());
         assert!(b_target.authorize().is_ok());
+    }
+
+    #[test]
+    fn stale_and_foreign_revisions_cannot_issue_new_grants() {
+        let declaration = || {
+            ProviderDefinition::single(
+                "custom",
+                Endpoint::new("https://example.org/v1").unwrap(),
+                ApiKey::bearer(),
+                Fixture,
+            )
+            .unwrap()
+        };
+        let (mut plugins, key) = loaded(declaration());
+        let selected = select(&plugins);
+        let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
+        let bound = selected
+            .bind_account(&plugins, "local", secret.clone())
+            .unwrap();
+        let (foreign, _) = loaded(declaration());
+        assert!(
+            selected
+                .bind_account(&foreign, "local", secret.clone())
+                .is_err()
+        );
+        plugins.reload(&key, declaration()).unwrap();
+        assert!(
+            selected
+                .bind_account(&plugins, "local", secret.clone())
+                .is_err()
+        );
+        assert!(
+            bound
+                .model(
+                    &plugins,
+                    "model",
+                    phenix_agent::model::context::ModelContext::default(),
+                    Codecs::new(),
+                    Limits::default(),
+                )
+                .is_err()
+        );
+        assert!(
+            select(&plugins)
+                .bind_account(&plugins, "local", secret)
+                .is_ok()
+        );
+        plugins.unload(&key).unwrap();
+        assert!(
+            SelectedProvider::select(&plugins, "provider.custom", "custom", "api", "fixture")
+                .is_err()
+        );
     }
 
     #[test]
@@ -631,18 +797,27 @@ mod tests {
         };
         assert!(ProviderDefinition::new("custom", vec![connection(), connection()]).is_err());
         let provider = ProviderDefinition::new("custom", vec![connection()]).unwrap();
-        assert!(provider.select("missing", "fixture").is_err());
-        assert!(provider.select("api", "missing").is_err());
-        let selected = provider.select("api", "fixture").unwrap();
+        let (plugins, _) = loaded(provider);
+        assert!(
+            SelectedProvider::select(&plugins, "provider.custom", "custom", "missing", "fixture")
+                .is_err()
+        );
+        assert!(
+            SelectedProvider::select(&plugins, "provider.custom", "custom", "api", "missing")
+                .is_err()
+        );
+        let selected = select(&plugins);
         let credential = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
-        assert!(selected.bind_account("", credential.clone()).is_err());
-        let bound = selected.bind_account("personal", credential).unwrap();
-        let catalog = bound.discover(Limits::default(), || false).unwrap();
+        assert!(selected.bind_account(&plugins, "", credential.clone()).is_err());
+        let bound = selected.bind_account(&plugins, "personal", credential).unwrap();
+        let catalog = bound.discover(&plugins, Limits::default(), || false).unwrap();
+        assert_eq!(catalog.plugin, "provider.custom");
+        assert_eq!(catalog.revision, 1);
         assert_eq!(catalog.provider, "custom");
         assert_eq!(catalog.connection, "api");
         assert_eq!(catalog.protocol, "fixture");
         assert_eq!(catalog.account, "personal");
         assert_eq!(catalog.models, vec!["observed".to_owned()]);
-        assert!(bound.discover(Limits::default(), || true).is_err());
+        assert!(bound.discover(&plugins, Limits::default(), || true).is_err());
     }
 }

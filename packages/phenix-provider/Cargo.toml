@@ -7,6 +7,7 @@ edition = "2024"
 phenix-agent = { path = "../phenix-agent" }
 phenix-credentials = { path = "../phenix-credentials" }
 phenix-graph = { path = "../phenix-graphs" }
+phenix-plugin = { path = "../phenix-plugins" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 url = "2"
 zeroize = "1"
