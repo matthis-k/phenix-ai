@@ -66,6 +66,25 @@ command-line arguments. Remove a stored key with
 `phenix-agent credential clear <source>`. Neither command accepts env sources.
 No fallback, automatic login or OAuth provider flow is implied.
 
+### Model catalog observation
+
+Use the selected provider and credential source to request its reported model IDs:
+
+```sh
+phenix-agent models openai env:OPENAI_API_KEY
+phenix-agent models openrouter env:OPENROUTER_API_KEY
+phenix-agent models opencode-go env:OPENCODE_GO_API_KEY
+phenix-agent models opencode-zen env:OPENCODE_API_KEY
+```
+
+The command returns JSON with the provider identity and sorted model IDs. The
+catalog endpoint is fixed by the provider declaration, not derived from user or
+model input. Optional `--provider-timeout-seconds` and `--provider-response-bytes`
+apply to this request. A catalog response is an observation, not proof of
+inference entitlement, available quota, protocol compatibility or an authenticated
+ACP connection. Some providers offer public catalogs. No model is implicitly
+selected and no session or credentials are changed.
+
 ### OpenRouter
 
 Both launchers also support an explicitly selected OpenRouter Chat Completions

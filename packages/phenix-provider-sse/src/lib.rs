@@ -31,7 +31,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::Configuration => write!(f, "HTTP transport configuration failed"),
             Self::Transfer => write!(f, "HTTP transfer failed"),
             Self::Status(status) => write!(f, "HTTP status {status}"),
-            Self::ContentType => write!(f, "response is not a successful event stream"),
+            Self::ContentType => write!(f, "response has an unexpected content type"),
             Self::Cancelled => write!(f, "HTTP transfer cancelled"),
             Self::Limit => write!(f, "HTTP response exceeds byte limit"),
             Self::Consumer(error) => write!(f, "{error}"),
@@ -45,7 +45,8 @@ struct Transfer<C, W, E> {
     remaining: Option<usize>,
     failure: Option<Error<E>>,
     status: u32,
-    sse: bool,
+    expected_type: &'static str,
+    matching_type: bool,
 }
 
 impl<C, W, E> Handler for Transfer<C, W, E>
@@ -61,14 +62,14 @@ where
                 .nth(1)
                 .and_then(|status| status.parse().ok())
                 .unwrap_or(0);
-            self.sse = false;
+            self.matching_type = false;
         } else if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-type")
         {
-            self.sse = value
+            self.matching_type = value
                 .split(';')
                 .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"));
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(self.expected_type));
         }
         true
     }
@@ -81,7 +82,7 @@ where
         if !(200..300).contains(&self.status) {
             return Ok(0);
         }
-        if !self.sse {
+        if !self.matching_type {
             self.failure = Some(Error::ContentType);
             return Ok(0);
         }
@@ -115,6 +116,33 @@ pub fn post<E>(
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
+    exchange(request, true, "text/event-stream", cancelled, receive)
+}
+
+/// Fetch a JSON document from a trusted provider endpoint. Reuses the same
+/// transport policy as streaming requests; never follows redirects or retries.
+pub fn get_json(
+    request: Request<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, Error<std::convert::Infallible>> {
+    if !request.body.is_empty() {
+        return Err(Error::Configuration);
+    }
+    let mut body = Vec::new();
+    exchange(request, false, "application/json", cancelled, |bytes| {
+        body.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(body)
+}
+
+fn exchange<E>(
+    request: Request<'_>,
+    post: bool,
+    expected_type: &'static str,
+    cancelled: impl Fn() -> bool,
+    receive: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), Error<E>> {
     if request.timeout.is_some_and(|timeout| timeout.is_zero()) || request.response_bytes == Some(0)
     {
         return Err(Error::Configuration);
@@ -128,12 +156,17 @@ pub fn post<E>(
         remaining: request.response_bytes,
         failure: None,
         status: 0,
-        sse: false,
+        expected_type,
+        matching_type: false,
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
-        handle.post(true)?;
-        handle.post_fields_copy(request.body)?;
+        if post {
+            handle.post(true)?;
+            handle.post_fields_copy(request.body)?;
+        } else {
+            handle.get(true)?;
+        }
         handle.follow_location(false)?;
         handle.proxy("")?;
         handle.signal(false)?;
@@ -145,8 +178,10 @@ pub fn post<E>(
         }
         handle.progress(true)?;
         let mut headers = List::new();
-        headers.append("Content-Type: application/json")?;
-        headers.append("Accept: text/event-stream")?;
+        if post {
+            headers.append("Content-Type: application/json")?;
+        }
+        headers.append(&format!("Accept: {expected_type}"))?;
         headers.append("Expect:")?;
         for header in request.headers {
             headers.append(header)?;
@@ -167,7 +202,7 @@ pub fn post<E>(
         return Err(Error::Status(status));
     }
     result.map_err(|_| Error::Transfer)?;
-    if !(200..300).contains(&status) || !handle.get_ref().sse {
+    if !(200..300).contains(&status) || !handle.get_ref().matching_type {
         return Err(Error::ContentType);
     }
     Ok(())

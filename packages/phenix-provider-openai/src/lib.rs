@@ -15,7 +15,10 @@ use phenix_provider_json::Codecs;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
+mod catalog;
 mod stream;
+
+pub use catalog::{ModelCatalog, discover_models};
 mod tools;
 
 #[cfg(test)]
@@ -29,25 +32,30 @@ const ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub struct ChatEndpoint {
     provider: &'static str,
     endpoint: &'static str,
+    catalog: Option<&'static str>,
 }
 
 impl ChatEndpoint {
     pub const OPENAI: Self = Self {
         provider: "openai",
         endpoint: ENDPOINT,
+        catalog: Some("https://api.openai.com/v1/models"),
     };
     pub const OPENROUTER: Self = Self {
         provider: "openrouter",
         endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        catalog: Some("https://openrouter.ai/api/v1/models"),
     };
 
     pub const OPENCODE_ZEN: Self = Self {
         provider: "opencode-zen",
         endpoint: "https://opencode.ai/inference/openai/v1/chat/completions",
+        catalog: Some("https://opencode.ai/inference/v1/models"),
     };
     pub const OPENCODE_GO: Self = Self {
         provider: "opencode-go",
         endpoint: "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        catalog: Some("https://opencode.ai/inference/go/v1/models"),
     };
 
     pub fn provider_id(self) -> &'static str {
@@ -70,7 +78,11 @@ impl ChatEndpoint {
         {
             return Err(fail("invalid trusted Chat Completions endpoint"));
         }
-        Ok(Self { provider, endpoint })
+        Ok(Self {
+            provider,
+            endpoint,
+            catalog: None,
+        })
     }
 }
 
@@ -229,6 +241,10 @@ mod tests {
         assert_ne!(
             ChatEndpoint::OPENCODE_GO.endpoint,
             ChatEndpoint::OPENCODE_ZEN.endpoint
+        );
+        assert_ne!(
+            ChatEndpoint::OPENCODE_GO.catalog,
+            ChatEndpoint::OPENCODE_ZEN.catalog
         );
         assert_ne!(
             ChatEndpoint::OPENAI.endpoint,
