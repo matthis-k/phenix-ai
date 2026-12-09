@@ -65,7 +65,7 @@ fn recovery_cli_inspects_and_conditionally_acknowledges_without_replaying() {
     let database = path.to_str().unwrap();
     let binary = env!("CARGO_BIN_EXE_phenix-agent");
     let listed = Command::new(binary)
-        .args(["recovery", "list", database])
+        .args(["recovery", "list", "--database", database])
         .output()
         .unwrap();
     assert!(
@@ -86,7 +86,10 @@ fn recovery_cli_inspects_and_conditionally_acknowledges_without_replaying() {
         .nth(1)
         .unwrap();
     let stale = Command::new(binary)
-        .args(["recovery", "acknowledge", database, "0", "00", "reviewed"])
+        .args([
+            "recovery", "acknowledge", "--database", database,
+            "--attempt", "0", "--revision", "00", "--note", "reviewed",
+        ])
         .output()
         .unwrap();
     assert!(!stale.status.success());
@@ -95,9 +98,13 @@ fn recovery_cli_inspects_and_conditionally_acknowledges_without_replaying() {
         .args([
             "recovery",
             "acknowledge",
+            "--database",
             database,
+            "--attempt",
             "0",
+            "--revision",
             revision,
+            "--note",
             "Inspected the file; retain the change.",
         ])
         .output()

@@ -171,8 +171,8 @@
           installPhase = ''
             mkdir -p "$out/bin"
             install -m755 target/release/phenix-agent "$out/bin/phenix-agent"
-            printf 'smoke\n' | "$out/bin/phenix-agent" fake local :memory:
-            printf 'smoke\n' | "$out/bin/phenix-agent" fake advanced :memory:
+            printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile local --provider fake --database :memory:
+            printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile advanced --provider fake --database :memory:
           '';
         };
       };
