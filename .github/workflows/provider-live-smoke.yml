@@ -52,7 +52,7 @@ jobs:
             echo 'PASSED — real anonymous inference settled with nonempty text.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "outcome=failed" >> "$GITHUB_OUTPUT"
-            echo 'FAILED — build/runtime/protocol failure or empty output.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'FAILED — build/runtime/protocol failure, partial-response deadline or empty output.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
   live-acceptance:

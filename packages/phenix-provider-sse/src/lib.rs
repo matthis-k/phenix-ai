@@ -18,7 +18,9 @@ pub struct Request<'a> {
 pub enum Error<E> {
     Configuration,
     Transfer,
-    /// A known connection failure before an HTTP response was received.
+    /// The deadline elapsed after response bytes arrived.
+    PartialTimeout,
+    /// Known connectivity failure or timeout before a valid response body.
     Unavailable,
     Status(u32),
     ContentType,
@@ -32,7 +34,8 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
         match self {
             Self::Configuration => write!(f, "HTTP transport configuration failed"),
             Self::Transfer => write!(f, "HTTP transfer failed"),
-            Self::Unavailable => write!(f, "HTTP endpoint unavailable before response"),
+            Self::PartialTimeout => write!(f, "HTTP deadline elapsed after response body began"),
+            Self::Unavailable => write!(f, "HTTP endpoint unavailable before response body"),
             Self::Status(status) => write!(f, "HTTP status {status}"),
             Self::ContentType => write!(f, "response has an unexpected content type"),
             Self::Cancelled => write!(f, "HTTP transfer cancelled"),
@@ -60,6 +63,7 @@ struct Transfer<C, W, E> {
     status: u32,
     expected_type: &'static str,
     matching_type: bool,
+    received_body: bool,
 }
 
 impl<C, W, E> Handler for Transfer<C, W, E>
@@ -106,6 +110,7 @@ where
             };
             *left = remaining;
         }
+        self.received_body |= !bytes.is_empty();
         match (self.receive)(bytes) {
             Ok(()) => Ok(bytes.len()),
             Err(error) => {
@@ -171,6 +176,7 @@ fn exchange<E>(
         status: 0,
         expected_type,
         matching_type: false,
+        received_body: false,
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
@@ -215,20 +221,38 @@ fn exchange<E>(
         return Err(Error::Status(status));
     }
     result.map_err(|error| {
-        if status == 0
-            && (error.is_couldnt_resolve_host()
-                || error.is_couldnt_connect()
-                || error.is_operation_timedout())
-        {
-            Error::Unavailable
-        } else {
-            Error::Transfer
-        }
+        classify_transfer_error(
+            &error,
+            status,
+            handle.get_ref().matching_type,
+            handle.get_ref().received_body,
+        )
     })?;
     if !(200..300).contains(&status) || !handle.get_ref().matching_type {
         return Err(Error::ContentType);
     }
     Ok(())
+}
+
+fn classify_transfer_error<E>(
+    error: &curl::Error,
+    status: u32,
+    matching_type: bool,
+    received_body: bool,
+) -> Error<E> {
+    if error.is_operation_timedout() {
+        if status == 0 || ((200..300).contains(&status) && matching_type && !received_body) {
+            Error::Unavailable
+        } else if received_body {
+            Error::PartialTimeout
+        } else {
+            Error::Transfer
+        }
+    } else if status == 0 && (error.is_couldnt_resolve_host() || error.is_couldnt_connect()) {
+        Error::Unavailable
+    } else {
+        Error::Transfer
+    }
 }
 
 #[cfg(test)]
@@ -246,6 +270,7 @@ mod tests {
         assert!(Error::<std::convert::Infallible>::Unavailable.upstream_unavailable());
         for error in [
             Error::<std::convert::Infallible>::Transfer,
+            Error::PartialTimeout,
             Error::Configuration,
             Error::ContentType,
             Error::Limit,
@@ -253,6 +278,29 @@ mod tests {
         ] {
             assert!(!error.upstream_unavailable());
         }
+    }
+
+    #[test]
+    fn response_deadline_does_not_hide_partial_or_invalid_streams() {
+        // libcurl CURLE_OPERATION_TIMEDOUT.
+        let timeout = curl::Error::new(28);
+        let classify = |status, matching_type, received_body| {
+            classify_transfer_error::<()>(
+                &timeout,
+                status,
+                matching_type,
+                received_body,
+            )
+        };
+        assert!(matches!(classify(0, false, false), Error::Unavailable));
+        assert!(matches!(classify(200, true, false), Error::Unavailable));
+        assert!(matches!(classify(200, true, true), Error::PartialTimeout));
+        assert!(matches!(classify(200, false, false), Error::Transfer));
+        // libcurl CURLE_PARTIAL_FILE: premature EOF is not a deadline.
+        assert!(matches!(
+            classify_transfer_error::<()>(&curl::Error::new(18), 200, true, true),
+            Error::Transfer
+        ));
     }
 
     #[test]
