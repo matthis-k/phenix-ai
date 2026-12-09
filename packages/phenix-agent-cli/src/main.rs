@@ -578,7 +578,7 @@ fn require_protocol(factory: &ProviderFactory, protocol: &str) -> io::Result<()>
 fn run(cli: options::Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
     use options::{Command, CredentialCommand, ProviderCommand};
     match cli.command {
-        Command::Run(args) => run_agent(args),
+        Command::Run(args) => run_agent(*args),
         Command::Recovery { command } => recovery::run(command),
         Command::Credential { command } => match command {
             CredentialCommand::Save { source } => credentials::manage("save", &source),

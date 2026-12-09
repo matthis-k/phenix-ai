@@ -18,7 +18,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Start a composed agent.
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Inspect provider declarations and remote observations.
     Provider {
         #[command(subcommand)]
