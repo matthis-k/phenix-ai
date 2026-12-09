@@ -1,7 +1,7 @@
 //! Host-selected provider declarations. Protocol implementation and
 //! credentials are independent; no provider-specific branch runs in the graph.
 use phenix_plugin::{Contribution, PluginCatalog, PluginSet};
-use phenix_provider::{ApiKey, Endpoint, ProviderDefinition, ProviderFactory};
+use phenix_provider::{Anonymous, ApiKey, Endpoint, ProviderDefinition, ProviderFactory};
 use phenix_provider_openai::ChatCompletions;
 use std::sync::OnceLock;
 
@@ -70,6 +70,14 @@ pub fn plugins() -> &'static PluginSet {
                 "https://api.z.ai/api/paas/v4",
                 ChatCompletions::with_routes("chat/completions", None),
             ),
+            ProviderDefinition::single(
+                "ovhcloud-anonymous",
+                Endpoint::new("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1")
+                    .expect("trusted OVHcloud endpoint"),
+                Anonymous,
+                ChatCompletions::with_routes("chat/completions", None),
+            )
+            .expect("trusted anonymous provider declaration"),
         ];
         let mut catalog = PluginCatalog::new();
         let registered: Vec<_> = definitions

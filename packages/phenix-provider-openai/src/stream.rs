@@ -335,7 +335,7 @@ fn run(
     )
     .map_err(|error| match error {
         TransportError::Consumer(failure) => failure,
-        other => fail(format!("OpenAI {other}")),
+        other => Failure::external(format!("OpenAI {other}"), other),
     })?;
     decoder.finish()
 }

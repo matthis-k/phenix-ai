@@ -18,6 +18,8 @@ pub struct Request<'a> {
 pub enum Error<E> {
     Configuration,
     Transfer,
+    /// A known connection failure before an HTTP response was received.
+    Unavailable,
     Status(u32),
     ContentType,
     Cancelled,
@@ -30,12 +32,23 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
         match self {
             Self::Configuration => write!(f, "HTTP transport configuration failed"),
             Self::Transfer => write!(f, "HTTP transfer failed"),
+            Self::Unavailable => write!(f, "HTTP endpoint unavailable before response"),
             Self::Status(status) => write!(f, "HTTP status {status}"),
             Self::ContentType => write!(f, "response has an unexpected content type"),
             Self::Cancelled => write!(f, "HTTP transfer cancelled"),
             Self::Limit => write!(f, "HTTP response exceeds byte limit"),
             Self::Consumer(error) => write!(f, "{error}"),
         }
+    }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for Error<E> {}
+
+impl<E> Error<E> {
+    /// An inconclusive live observation, not proof that local code is correct.
+    /// Never classify malformed responses, TLS errors, or cancelled work here.
+    pub fn upstream_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable | Self::Status(429 | 500..=599))
     }
 }
 
@@ -201,7 +214,17 @@ fn exchange<E>(
     if status >= 300 {
         return Err(Error::Status(status));
     }
-    result.map_err(|_| Error::Transfer)?;
+    result.map_err(|error| {
+        if status == 0
+            && (error.is_couldnt_resolve_host()
+                || error.is_couldnt_connect()
+                || error.is_operation_timedout())
+        {
+            Error::Unavailable
+        } else {
+            Error::Transfer
+        }
+    })?;
     if !(200..300).contains(&status) || !handle.get_ref().matching_type {
         return Err(Error::ContentType);
     }
@@ -211,6 +234,26 @@ fn exchange<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_classification_is_narrow() {
+        for status in [429, 500, 502, 503, 504] {
+            assert!(Error::<std::convert::Infallible>::Status(status).upstream_unavailable());
+        }
+        for status in [301, 400, 401, 403, 404, 422] {
+            assert!(!Error::<std::convert::Infallible>::Status(status).upstream_unavailable());
+        }
+        assert!(Error::<std::convert::Infallible>::Unavailable.upstream_unavailable());
+        for error in [
+            Error::<std::convert::Infallible>::Transfer,
+            Error::Configuration,
+            Error::ContentType,
+            Error::Limit,
+            Error::Cancelled,
+        ] {
+            assert!(!error.upstream_unavailable());
+        }
+    }
 
     #[test]
     fn cancellation_before_transport_never_invokes_consumer() {

@@ -101,11 +101,40 @@ pub struct Limits {
 /// An authentication implementation receives the host-bound, read-only source.
 /// Returned header values must not be logged or persisted.
 pub trait RequestAuthentication: Send + Sync {
+    /// A declaration either requires a credential or explicitly uses none.
+    /// Missing credentials never trigger anonymous fallback.
+    fn requires_credential(&self) -> bool {
+        true
+    }
+
     fn authorize(
         &self,
         target: &Url,
-        credential: &dyn SecretSource,
+        credential: Option<&dyn SecretSource>,
     ) -> Result<Authorization, Failure>;
+}
+
+/// Explicit anonymous access; never reads or forwards a credential.
+pub struct Anonymous;
+
+impl RequestAuthentication for Anonymous {
+    fn requires_credential(&self) -> bool {
+        false
+    }
+
+    fn authorize(
+        &self,
+        _target: &Url,
+        credential: Option<&dyn SecretSource>,
+    ) -> Result<Authorization, Failure> {
+        if credential.is_some() {
+            return Err(fail("anonymous authentication does not accept a credential"));
+        }
+        Ok(Authorization {
+            names: BTreeSet::new(),
+            headers: Vec::new(),
+        })
+    }
 }
 
 enum KeyHeader {
@@ -133,9 +162,10 @@ impl RequestAuthentication for ApiKey {
     fn authorize(
         &self,
         _target: &Url,
-        credential: &dyn SecretSource,
+        credential: Option<&dyn SecretSource>,
     ) -> Result<Authorization, Failure> {
         let key = credential
+            .ok_or_else(|| fail("provider credential required"))?
             .load()
             .map_err(|error| Failure::application_message(error.to_string()))?;
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -213,7 +243,7 @@ impl Authorization {
 pub struct RequestTarget {
     url: Url,
     auth: Arc<dyn RequestAuthentication>,
-    credential: Arc<dyn SecretSource>,
+    credential: Option<Arc<dyn SecretSource>>,
     active: Arc<AtomicBool>,
     lease: ProviderLease,
 }
@@ -227,7 +257,7 @@ impl RequestTarget {
         require_active(&self.active)?;
         let authorization = self
             .auth
-            .authorize(&self.url, self.credential.as_ref())
+            .authorize(&self.url, self.credential.as_deref())
             .map_err(|error| error.with_lease(self.lease.clone()))?;
         require_active(&self.active)?;
         Ok(authorization)
@@ -240,7 +270,7 @@ impl RequestTarget {
 pub struct RequestAuthority {
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
-    credential: Arc<dyn SecretSource>,
+    credential: Option<Arc<dyn SecretSource>>,
     active: Arc<AtomicBool>,
     lease: ProviderLease,
 }
@@ -548,7 +578,27 @@ impl ProviderFactory {
         account: AccountIdentity,
         credential: Arc<dyn SecretSource>,
     ) -> Result<ProviderInstance, Failure> {
+        self.bind(plugins, account, Some(credential))
+    }
+
+    pub fn authorize_anonymous(
+        &self,
+        plugins: &PluginSet,
+        account: AccountIdentity,
+    ) -> Result<ProviderInstance, Failure> {
+        self.bind(plugins, account, None)
+    }
+
+    fn bind(
+        &self,
+        plugins: &PluginSet,
+        account: AccountIdentity,
+        credential: Option<Arc<dyn SecretSource>>,
+    ) -> Result<ProviderInstance, Failure> {
         self.require_current(plugins)?;
+        if self.connection.auth.requires_credential() != credential.is_some() {
+            return Err(fail("credential source does not match provider authentication"));
+        }
         if account
             .label
             .as_ref()
@@ -841,6 +891,46 @@ mod tests {
     }
 
     #[test]
+    fn anonymous_grants_never_fall_back_or_receive_secrets() {
+        let anonymous = ProviderDefinition::single(
+            "custom",
+            Endpoint::new("https://example.org/v1").unwrap(),
+            Anonymous,
+            Fixture,
+        )
+        .unwrap();
+        let (plugins, _) = loaded(anonymous);
+        let factory = select(&plugins);
+        let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
+        assert!(
+            factory
+                .authorize(&plugins, account("secret"), secret)
+                .is_err()
+        );
+        let instance = factory
+            .authorize_anonymous(&plugins, account("anonymous"))
+            .unwrap();
+        let target = instance.authority.target("models").unwrap();
+        assert!(target.authorize().unwrap().into_headers().is_empty());
+        instance.revoke();
+        assert!(target.authorize().is_err());
+
+        let key_required = ProviderDefinition::single(
+            "custom",
+            Endpoint::new("https://example.org/v1").unwrap(),
+            ApiKey::bearer(),
+            Fixture,
+        )
+        .unwrap();
+        let (plugins, _) = loaded(key_required);
+        assert!(
+            select(&plugins)
+                .authorize_anonymous(&plugins, account("anonymous"))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn endpoint_routes_cannot_escape_the_declared_base() {
         let endpoint = Endpoint::new("https://example.org/v1").unwrap();
         assert_eq!(
@@ -871,19 +961,19 @@ mod tests {
         let auth = ApiKey::header("X-API-Key").unwrap();
         let target = Url::parse("https://example.org").unwrap();
         assert_eq!(
-            auth.authorize(&target, &key).unwrap().into_headers()[0].as_str(),
+            auth.authorize(&target, Some(&key)).unwrap().into_headers()[0].as_str(),
             "x-api-key: first"
         );
         key.save(Zeroizing::new("second".into())).unwrap();
         assert_eq!(
-            auth.authorize(&target, &key).unwrap().into_headers()[0].as_str(),
+            auth.authorize(&target, Some(&key)).unwrap().into_headers()[0].as_str(),
             "x-api-key: second"
         );
         assert!(ApiKey::header("Host").is_err());
         key.save(Zeroizing::new("x\r\ny".into())).unwrap();
-        assert!(auth.authorize(&target, &key).is_err());
+        assert!(auth.authorize(&target, Some(&key)).is_err());
         key.clear().unwrap();
-        assert!(auth.authorize(&target, &key).is_err());
+        assert!(auth.authorize(&target, Some(&key)).is_err());
     }
 
     #[test]

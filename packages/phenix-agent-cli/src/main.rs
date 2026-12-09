@@ -396,14 +396,15 @@ fn authorize_provider(
     factory: &ProviderFactory,
     source: &str,
 ) -> Result<ProviderInstance, Box<dyn Error + Send + Sync>> {
-    Ok(factory.authorize(
-        providers::plugins(),
-        AccountIdentity {
-            id: AccountId::generate(),
-            label: None,
-        },
-        credentials::source(source)?,
-    )?)
+    let account = AccountIdentity {
+        id: AccountId::generate(),
+        label: None,
+    };
+    if source == "anonymous" {
+        Ok(factory.authorize_anonymous(providers::plugins(), account)?)
+    } else {
+        Ok(factory.authorize(providers::plugins(), account, credentials::source(source)?)?)
+    }
 }
 
 fn chat_host(
@@ -733,6 +734,29 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }
 
+/// Preserve structured upstream evidence through the graph and frontend.
+/// Cleanup failures always win over an inconclusive remote observation.
+fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
+    loop {
+        if error.is::<phenix_agent::frontend::TurnFailure>()
+            || error
+                .downcast_ref::<phenix_graph::Failure>()
+                .is_some_and(|failure| !failure.cleanup().is_empty())
+        {
+            return false;
+        }
+        if let Some(transport) =
+            error.downcast_ref::<phenix_provider_sse::Error<phenix_graph::Failure>>()
+        {
+            return transport.upstream_unavailable();
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return false,
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
@@ -743,7 +767,11 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            std::process::ExitCode::FAILURE
+            if upstream_unavailable(error.as_ref()) {
+                std::process::ExitCode::from(75)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
     }
 }
@@ -753,6 +781,19 @@ mod tests {
     use super::{lock_session_root, session_history};
     use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    #[test]
+    fn live_failure_classification_uses_typed_cause_not_error_text() {
+        use phenix_graph::Failure;
+        use phenix_provider_sse::Error;
+        let unavailable = Failure::external("remote failed", Error::<Failure>::Status(503));
+        assert!(super::upstream_unavailable(&unavailable));
+        assert!(!super::upstream_unavailable(&Failure::application_message("HTTP status 503")));
+        let malformed = Failure::external("remote failed", Error::<Failure>::ContentType);
+        assert!(!super::upstream_unavailable(&malformed));
+        let cleanup = unavailable.with_cleanup(Failure::application_message("cleanup failed"));
+        assert!(!super::upstream_unavailable(&cleanup));
+    }
 
     #[test]
     fn acp_session_storage_refuses_shared_roots_and_isolates_sessions() {

@@ -118,8 +118,9 @@ acceptance. A catalog lists observations, not executable offers.
 | together | `https://api.together.ai/v1` | no |
 | cerebras | `https://api.cerebras.ai/v1` | no |
 | zai | `https://api.z.ai/api/paas/v4` | no |
+| ovhcloud-anonymous | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | no |
 
-The last four use explicit model IDs until their discovery format and route
+The last five use explicit model IDs until their discovery format and route
 are validated. Gemini's compatibility endpoint is beta and does not replace
 a native GenerateContent adapter. References for the additional endpoints:
 
@@ -142,6 +143,31 @@ OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
 protocol work, not new endpoint declarations. ChatGPT subscription auth requires
 its own supported login lifecycle. xAI's current Responses interface is a
 target of the Responses adapter rather than adding a new legacy integration.
+
+### Anonymous live smoke test
+
+OVHcloud documents anonymous access and lists Olala-v1.0-mini-7A1B as free.
+Use an explicitly anonymous connection (never a dummy or fallback API key).
+Send only synthetic prompts; do not grant any local tools for this smoke test.
+
+```sh
+printf 'Reply with a short greeting.\n' | phenix-agent \
+  --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
+  ovhcloud-anonymous local :memory: Olala-v1.0-mini-7A1B anonymous
+```
+
+The standalone **Provider Live Smoke** workflow builds the exact candidate
+and performs one request. It is not part of the offline flake check.
+A completed nonempty stream passes; exit 75 means an inconclusive upstream
+HTTP 429/5xx or a known DNS/connect/timeout before response, and emits a
+SKIPPED notice instead of claiming compatibility. TLS, protocol, authentication,
+configuration and cleanup failures are failures, not skips. Do not retry
+automatically or use this test to infer that other models work. Anonymous
+access is rate-limited to two requests per minute per IP and model.
+
+References:
+- https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started
+- https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/olala-v1-0-mini-7a1b/
 
 ### Credential verification
 
