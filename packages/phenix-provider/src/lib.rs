@@ -128,7 +128,9 @@ impl RequestAuthentication for Anonymous {
         credential: Option<&dyn SecretSource>,
     ) -> Result<Authorization, Failure> {
         if credential.is_some() {
-            return Err(fail("anonymous authentication does not accept a credential"));
+            return Err(fail(
+                "anonymous authentication does not accept a credential",
+            ));
         }
         Ok(Authorization {
             names: BTreeSet::new(),
@@ -597,7 +599,9 @@ impl ProviderFactory {
     ) -> Result<ProviderInstance, Failure> {
         self.require_current(plugins)?;
         if self.connection.auth.requires_credential() != credential.is_some() {
-            return Err(fail("credential source does not match provider authentication"));
+            return Err(fail(
+                "credential source does not match provider authentication",
+            ));
         }
         if account
             .label

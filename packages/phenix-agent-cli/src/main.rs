@@ -788,7 +788,9 @@ mod tests {
         use phenix_provider_sse::Error;
         let unavailable = Failure::external("remote failed", Error::<Failure>::Status(503));
         assert!(super::upstream_unavailable(&unavailable));
-        assert!(!super::upstream_unavailable(&Failure::application_message("HTTP status 503")));
+        assert!(!super::upstream_unavailable(&Failure::application_message(
+            "HTTP status 503"
+        )));
         let malformed = Failure::external("remote failed", Error::<Failure>::ContentType);
         assert!(!super::upstream_unavailable(&malformed));
         let cleanup = unavailable.with_cleanup(Failure::application_message("cleanup failed"));
