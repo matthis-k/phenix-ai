@@ -1,55 +1,320 @@
+//! Typed launcher grammar. The host resolves plugin identities and grants.
+use clap::{Args, Parser, Subcommand};
 use phenix_agent::frontend::TurnLimits;
 use phenix_provider::Limits;
-use std::{collections::BTreeSet, io, str::FromStr, time::Duration};
+use std::{io, time::Duration};
 
-pub const HELP: &str = "Optional limits before the command (all disabled by default):
-  --max-output-bytes=N  --max-tool-calls=N  --max-jobs-without-progress=N  --max-jobs=N
-  --provider-max-tokens=N  --provider-request-bytes=N  --provider-response-bytes=N  --provider-timeout-seconds=N";
-
-#[derive(Default)]
-pub struct RunOptions {
-    pub turn: TurnLimits,
-    pub provider: Limits,
+#[derive(Parser)]
+#[command(
+    name = "phenix-agent",
+    version,
+    about = "Compose and run a Phenix AI agent"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
 }
 
-fn number<T: FromStr>(name: &str, value: &str) -> io::Result<T> {
-    value
-        .parse()
-        .map_err(|_| io::Error::other(format!("invalid limit for {name}")))
+#[derive(Subcommand)]
+pub enum Command {
+    /// Start a composed agent.
+    Run(Box<RunArgs>),
+    /// Inspect provider declarations and remote observations.
+    Provider {
+        #[command(subcommand)]
+        command: ProviderCommand,
+    },
+    /// Manage explicitly selected secret slots.
+    Credential {
+        #[command(subcommand)]
+        command: CredentialCommand,
+    },
+    /// Inspect or acknowledge interrupted durable attempts.
+    Recovery {
+        #[command(subcommand)]
+        command: RecoveryCommand,
+    },
 }
 
-pub fn parse(mut args: &[String]) -> io::Result<(RunOptions, &[String])> {
-    let mut options = RunOptions::default();
-    let mut seen = BTreeSet::new();
-    while let Some((arg, rest)) = args.split_first()
-        && arg.starts_with("--")
-    {
-        let (name, value) = arg.split_once('=').ok_or_else(|| io::Error::other(HELP))?;
-        if !seen.insert(name) {
-            return Err(io::Error::other(format!("duplicate option {name}")));
+#[derive(Args)]
+pub struct RunArgs {
+    /// Frontend identity (terminal or acp).
+    #[arg(long)]
+    pub frontend: String,
+    /// Host composition profile.
+    #[arg(long)]
+    pub profile: String,
+    /// Provider identity; fake selects the deterministic fixture.
+    #[arg(long)]
+    pub provider: String,
+    /// Exact provider connection, required for remote providers.
+    #[arg(long)]
+    pub connection: Option<String>,
+    /// Exact model protocol, required for remote providers.
+    #[arg(long)]
+    pub protocol: Option<String>,
+    /// Exact remote model ID.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Credential source, not a secret value.
+    #[arg(long)]
+    pub credential: Option<String>,
+    /// Terminal database; :memory: selects ephemeral storage.
+    #[arg(long, conflicts_with_all = ["session_root", "ephemeral"])]
+    pub database: Option<String>,
+    /// Private ACP session root.
+    #[arg(long, conflicts_with = "ephemeral")]
+    pub session_root: Option<String>,
+    /// Ephemeral ACP fixture storage.
+    #[arg(long)]
+    pub ephemeral: bool,
+    #[command(flatten)]
+    pub grants: Grants,
+    #[command(flatten)]
+    pub turn: TurnLimitArgs,
+    #[command(flatten)]
+    pub provider_limits: ProviderLimitArgs,
+}
+
+#[derive(Args)]
+pub struct ProviderConnection {
+    #[arg(long)]
+    pub provider: String,
+    #[arg(long)]
+    pub connection: String,
+    /// env:, file:, keyring: or explicitly anonymous.
+    #[arg(long)]
+    pub credential: String,
+}
+
+#[derive(Subcommand)]
+pub enum ProviderCommand {
+    /// List loaded provider identities.
+    List,
+    /// Request a catalog observation for one protocol.
+    Models {
+        #[command(flatten)]
+        selection: ProviderConnection,
+        #[arg(long)]
+        protocol: String,
+        #[command(flatten)]
+        limits: ProviderLimitArgs,
+    },
+    /// Verify a credential if the provider declares a verification method.
+    Verify {
+        #[command(flatten)]
+        selection: ProviderConnection,
+        #[command(flatten)]
+        limits: ProviderLimitArgs,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CredentialCommand {
+    /// Import exact secret bytes from stdin into a writable slot.
+    Save {
+        #[arg(long)]
+        source: String,
+    },
+    /// Clear a writable secret slot.
+    Clear {
+        #[arg(long)]
+        source: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RecoveryCommand {
+    List {
+        #[arg(long)]
+        database: String,
+    },
+    Acknowledge {
+        #[arg(long)]
+        database: String,
+        #[arg(long)]
+        attempt: usize,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        note: String,
+    },
+}
+
+#[derive(Args, Default)]
+pub struct Grants {
+    /// Grant a read-only workspace root.
+    #[arg(long, conflicts_with = "workspace_write")]
+    workspace: Option<String>,
+    /// Grant a writable workspace root.
+    #[arg(long)]
+    workspace_write: Option<String>,
+    /// Grant a file as ALIAS=/absolute/path (repeatable).
+    #[arg(long, value_name = "ALIAS=PATH")]
+    file: Vec<String>,
+    /// Grant fixed executable arguments as ALIAS=JSON (repeatable).
+    #[arg(long, value_name = "ALIAS=JSON")]
+    command: Vec<String>,
+}
+
+impl Grants {
+    pub fn specs(&self) -> io::Result<Vec<String>> {
+        let mut specs = Vec::new();
+        if let Some(path) = &self.workspace {
+            specs.push(format!("workspace={path}"));
         }
-        match name {
-            "--max-output-bytes" => options.turn.max_output_bytes = Some(number(name, value)?),
-            "--max-tool-calls" => options.turn.max_tool_calls = Some(number(name, value)?),
-            "--max-jobs-without-progress" => {
-                options.turn.max_jobs_without_progress = Some(number(name, value)?)
-            }
-            "--max-jobs" => options.turn.max_jobs = Some(number(name, value)?),
-            "--provider-max-tokens" => {
-                options.provider.completion_tokens = Some(number(name, value)?)
-            }
-            "--provider-request-bytes" => {
-                options.provider.request_bytes = Some(number(name, value)?)
-            }
-            "--provider-response-bytes" => {
-                options.provider.response_bytes = Some(number(name, value)?)
-            }
-            "--provider-timeout-seconds" => {
-                options.provider.timeout = Some(Duration::from_secs(number(name, value)?))
-            }
-            _ => return Err(io::Error::other(HELP)),
+        if let Some(path) = &self.workspace_write {
+            specs.push(format!("workspace-write={path}"));
         }
-        args = rest;
+        for file in &self.file {
+            let (alias, _) = file
+                .split_once('=')
+                .ok_or_else(|| io::Error::other("expected file ALIAS=PATH"))?;
+            // A file option must never become a write or command grant.
+            if matches!(alias, "workspace" | "workspace-write") || alias.contains(':') {
+                return Err(io::Error::other("reserved file alias"));
+            }
+            specs.push(file.clone());
+        }
+        for command in &self.command {
+            specs.push(format!("command:{command}"));
+        }
+        Ok(specs)
     }
-    Ok((options, args))
+}
+
+#[derive(Args, Default)]
+pub struct TurnLimitArgs {
+    #[arg(long)]
+    max_output_bytes: Option<usize>,
+    #[arg(long)]
+    max_tool_calls: Option<usize>,
+    #[arg(long)]
+    max_jobs_without_progress: Option<usize>,
+    #[arg(long)]
+    max_jobs: Option<usize>,
+}
+
+impl From<&TurnLimitArgs> for TurnLimits {
+    fn from(args: &TurnLimitArgs) -> Self {
+        Self {
+            max_output_bytes: args.max_output_bytes,
+            max_tool_calls: args.max_tool_calls,
+            max_jobs_without_progress: args.max_jobs_without_progress,
+            max_jobs: args.max_jobs,
+        }
+    }
+}
+
+#[derive(Args, Default)]
+pub struct ProviderLimitArgs {
+    #[arg(long)]
+    provider_max_tokens: Option<u32>,
+    #[arg(long)]
+    provider_request_bytes: Option<usize>,
+    #[arg(long)]
+    provider_response_bytes: Option<usize>,
+    #[arg(long)]
+    provider_timeout_seconds: Option<u64>,
+}
+
+impl ProviderLimitArgs {
+    pub fn is_empty(&self) -> bool {
+        self.provider_max_tokens.is_none()
+            && self.provider_request_bytes.is_none()
+            && self.provider_response_bytes.is_none()
+            && self.provider_timeout_seconds.is_none()
+    }
+
+    pub fn limits(&self) -> io::Result<Limits> {
+        if self.provider_max_tokens == Some(0)
+            || self.provider_request_bytes == Some(0)
+            || self.provider_response_bytes == Some(0)
+            || self.provider_timeout_seconds == Some(0)
+        {
+            return Err(io::Error::other("provider limits must be positive"));
+        }
+        Ok(Limits {
+            request_bytes: self.provider_request_bytes,
+            response_bytes: self.provider_response_bytes,
+            completion_tokens: self.provider_max_tokens,
+            timeout: self.provider_timeout_seconds.map(Duration::from_secs),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_contract_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn named_options_are_order_independent_and_limits_opt_in() {
+        let cli = Cli::try_parse_from([
+            "phenix-agent",
+            "run",
+            "--database",
+            ":memory:",
+            "--provider",
+            "custom-provider",
+            "--credential",
+            "anonymous",
+            "--frontend",
+            "terminal",
+            "--model",
+            "any-model",
+            "--profile",
+            "local",
+            "--connection",
+            "custom-connection",
+            "--protocol",
+            "custom-protocol",
+            "--max-tool-calls",
+            "0",
+        ])
+        .unwrap();
+        let Command::Run(args) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(args.provider, "custom-provider");
+        assert_eq!(args.protocol.as_deref(), Some("custom-protocol"));
+        let turn = TurnLimits::from(&args.turn);
+        assert_eq!(turn.max_tool_calls, Some(0));
+        assert_eq!(turn.max_jobs, None);
+        assert!(args.provider_limits.is_empty());
+    }
+
+    #[test]
+    fn old_positional_grammar_and_conflicting_grants_are_rejected() {
+        assert!(Cli::try_parse_from(["phenix-agent", "fake", "local", ":memory:"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "phenix-agent",
+                "run",
+                "--frontend",
+                "terminal",
+                "--profile",
+                "local",
+                "--provider",
+                "fake",
+                "--database",
+                ":memory:",
+                "--workspace",
+                "/a",
+                "--workspace-write",
+                "/b",
+            ])
+            .is_err()
+        );
+        let grants = Grants {
+            file: vec!["workspace-write=/a".into()],
+            ..Default::default()
+        };
+        assert!(grants.specs().is_err());
+    }
 }

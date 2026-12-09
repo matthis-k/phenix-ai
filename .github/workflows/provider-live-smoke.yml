@@ -37,9 +37,11 @@ jobs:
         shell: bash
         run: |
           set +e
-          printf 'Reply with a short greeting.\n' | ./result/bin/phenix-agent \
+          printf 'Reply with a short greeting.\n' | ./result/bin/phenix-agent run \
+            --frontend terminal --profile local --provider ovhcloud-anonymous \
+            --connection api --protocol chat-completions --model Olala-v1.0-mini-7A1B \
+            --credential anonymous --database :memory: \
             --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
-            ovhcloud-anonymous local :memory: Olala-v1.0-mini-7A1B anonymous \
             > "$RUNNER_TEMP/phenix-live-response"
           code=$?
           set -e

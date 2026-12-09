@@ -1,18 +1,20 @@
 //! Explicit operator review. Reading a record never retries its tool calls.
+use crate::options::RecoveryCommand;
 use std::{error::Error, io};
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let (action, path) = match args {
-        [action, path, ..] if matches!(action.as_str(), "list" | "acknowledge") => (action, path),
-        _ => return Err(io::Error::other(super::USAGE).into()),
+pub fn run(command: RecoveryCommand) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let path = match &command {
+        RecoveryCommand::List { database } | RecoveryCommand::Acknowledge { database, .. } => {
+            database
+        }
     };
     if path == ":memory:" || !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("recovery requires an existing conversation database").into());
     }
     let history = super::history(path)?;
     let records = history.recoveries()?;
-    match (action.as_str(), args) {
-        ("list", [_, _]) => {
+    match command {
+        RecoveryCommand::List { .. } => {
             for record in records {
                 println!(
                     "attempt={} revision={}\n{}",
@@ -29,19 +31,22 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
                 }
             }
         }
-        ("acknowledge", [_, _, index, revision, note]) => {
-            let index: usize = index.parse()?;
+        RecoveryCommand::Acknowledge {
+            attempt: index,
+            revision,
+            note,
+            ..
+        } => {
             let record = records
                 .iter()
                 .find(|record| record.index == index)
                 .ok_or_else(|| io::Error::other("interrupted attempt not found"))?;
-            if &hex(record.revision.as_bytes()) != revision {
+            if hex(record.revision.as_bytes()) != revision {
                 return Err(io::Error::other("recovery record changed; inspect it again").into());
             }
-            history.acknowledge(record, note.clone())?;
+            history.acknowledge(record, note)?;
             println!("Reviewed attempt {index}; no tool was retried.");
         }
-        _ => return Err(io::Error::other(super::USAGE).into()),
     }
     Ok(())
 }

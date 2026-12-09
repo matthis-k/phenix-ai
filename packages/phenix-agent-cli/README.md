@@ -11,15 +11,17 @@ Offline smoke (both profiles use the ordinary composed loop and a deterministic
 tool roundtrip, not a live remote environment):
 
 ```sh
-printf 'hello\n' | ./result/bin/phenix-agent fake local :memory:
-printf 'hello\n' | ./result/bin/phenix-agent fake advanced :memory:
+printf 'hello\n' | ./result/bin/phenix-agent run --frontend terminal --profile local --provider fake --database :memory:
+printf 'hello\n' | ./result/bin/phenix-agent run --frontend terminal --profile advanced --provider fake --database :memory:
 ```
 
 Real OpenAI text inference uses an explicitly selected model, existing
 credential source and conversation SQLite path:
 
 ```sh
-./result/bin/phenix-agent openai local ./conversation.sqlite MODEL env:OPENAI_API_KEY
+./result/bin/phenix-agent run --frontend terminal --profile local --provider openai \
+  --connection api --protocol chat-completions --model MODEL \
+  --credential env:OPENAI_API_KEY --database ./conversation.sqlite
 ```
 
 Use a private directory for the database; it contains plaintext prompts and
@@ -31,10 +33,20 @@ according to the configured API account, not a ChatGPT subscription.
 The terminal frontend remains synchronous. The independent ACP frontend uses
 the same native turn and conversation contracts, not terminal text parsing.
 
+### Command structure
+
+Use `phenix-agent --help` or `phenix-agent run --help`. All runtime
+choices are named options. Provider and protocol IDs are resolved by the host,
+not Clap enum values. Remote requests require explicit connection, model,
+protocol and credential selections. The current launcher composes terminal
+or ACP with the built-in profiles. For ACP fixtures use `--ephemeral` or a
+private `--session-root`. There is no positional compatibility grammar.
+Workspace and file grants are independent options; no grants are implicit.
+
 ### Turn limits
 
-Both frontends accept host limits before the command. For example,
-`phenix-agent --max-tool-calls=8 --max-output-bytes=65536 acp-fake local`
+Both frontends accept named host limits on the run command. For example,
+`phenix-agent run --frontend acp --profile local --provider fake --ephemeral --max-tool-calls=8 --max-output-bytes=65536`
 allows eight tool calls and 64 KiB of assistant text per turn. Set
 `--max-tool-calls=0` for text-only turns.
 
@@ -60,10 +72,10 @@ Select exactly one source for either frontend:
   desktop keyring.
 
 Store or rotate a key by piping its exact bytes (no newline) from a trusted
-secret prompt to `phenix-agent credential save <source>`. The command refuses
+secret prompt to `phenix-agent credential save --source SOURCE`. The command refuses
 interactive stdin so it does not echo typed secrets. Do not put keys in
 command-line arguments. Remove a stored key with
-`phenix-agent credential clear <source>`. Neither command accepts env sources.
+`phenix-agent credential clear --source SOURCE`. Neither command accepts env sources.
 No fallback, automatic login or OAuth provider flow is implied.
 
 ### Provider authoring
@@ -93,7 +105,7 @@ provider abstraction.
 
 ### Built-in provider declarations
 
-`phenix-agent providers` lists the loaded provider IDs. Every declaration uses
+`phenix-agent provider list` lists the loaded provider IDs. Every declaration uses
 the same explicit host selection, account/instance lifecycle, credential source
 and native model contribution. The terminal and ACP launchers use the same
 inventory; adding a standard bearer-auth compatible endpoint does not require
@@ -135,8 +147,12 @@ a native GenerateContent adapter. References for the additional endpoints:
 Example using a declared provider and an explicitly selected compatible model:
 
 ```sh
-phenix-agent groq local :memory: MODEL env:GROQ_API_KEY
-phenix-agent acp-deepseek local /private/session-root MODEL env:DEEPSEEK_API_KEY
+phenix-agent run --frontend terminal --profile local --provider groq \
+  --connection api --protocol chat-completions --model MODEL \
+  --credential env:GROQ_API_KEY --database :memory:
+phenix-agent run --frontend acp --profile local --provider deepseek \
+  --connection api --protocol chat-completions --model MODEL \
+  --credential env:DEEPSEEK_API_KEY --session-root /private/session-root
 ```
 
 OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
@@ -151,9 +167,10 @@ Use an explicitly anonymous connection (never a dummy or fallback API key).
 Send only synthetic prompts; do not grant any local tools for this smoke test.
 
 ```sh
-printf 'Reply with a short greeting.\n' | phenix-agent \
-  --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
-  ovhcloud-anonymous local :memory: Olala-v1.0-mini-7A1B anonymous
+printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --profile local --provider ovhcloud-anonymous \
+  --connection api --protocol chat-completions --model Olala-v1.0-mini-7A1B \
+  --credential anonymous --database :memory: \
+  --provider-timeout-seconds=60 --provider-response-bytes=1048576
 ```
 
 The standalone **Provider Live Smoke** workflow builds the exact candidate
@@ -174,7 +191,7 @@ References:
 ### Credential verification
 
 ```sh
-phenix-agent verify openrouter env:OPENROUTER_API_KEY
+phenix-agent provider verify --provider openrouter --connection api --credential env:OPENROUTER_API_KEY
 ```
 
 OpenRouter uses its authenticated current-key endpoint, not the public model
@@ -189,10 +206,10 @@ inference request, credential mutation or retry is performed.
 Use the selected provider and credential source to request its reported model IDs:
 
 ```sh
-phenix-agent models openai env:OPENAI_API_KEY
-phenix-agent models openrouter env:OPENROUTER_API_KEY
-phenix-agent models opencode-go env:OPENCODE_GO_API_KEY
-phenix-agent models opencode-zen env:OPENCODE_API_KEY
+phenix-agent provider models --provider openai --connection api --protocol chat-completions --credential env:OPENAI_API_KEY
+phenix-agent provider models --provider openrouter --connection api --protocol chat-completions --credential env:OPENROUTER_API_KEY
+phenix-agent provider models --provider opencode-go --connection api --protocol chat-completions --credential env:OPENCODE_GO_API_KEY
+phenix-agent provider models --provider opencode-zen --connection api --protocol chat-completions --credential env:OPENCODE_API_KEY
 ```
 
 The command returns JSON with the plugin/revision, provider, connection,
@@ -213,8 +230,12 @@ Both launchers also support an explicitly selected OpenRouter Chat Completions
 model and its own credential source:
 
 ```sh
-phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY
-phenix-agent acp-openrouter local /private/session-root PROVIDER/MODEL env:OPENROUTER_API_KEY
+phenix-agent run --frontend terminal --profile local --provider openrouter \
+  --connection api --protocol chat-completions --model PROVIDER/MODEL \
+  --credential env:OPENROUTER_API_KEY --database :memory:
+phenix-agent run --frontend acp --profile local --provider openrouter \
+  --connection api --protocol chat-completions --model PROVIDER/MODEL \
+  --credential env:OPENROUTER_API_KEY --session-root /private/session-root
 ```
 
 The same bounded sequential text/tool SSE adapter is reused, with a fixed
@@ -227,8 +248,7 @@ Live provider calls have not been exercised in CI.
 
 ### Workspace read access (Linux)
 
-Explicitly grant a trusted workspace directory using `workspace=/absolute/root`
-after the credential source. This selects a separate ordinary tool plugin:
+Explicitly grant a trusted workspace directory using `--workspace /absolute/root`. This selects a separate ordinary tool plugin:
 `workspace-list` enumerates directory names and `workspace-read` reads UTF-8
 files up to 128 KiB. The client cwd is not a grant. Kernel openat2 beneath-root
 resolution denies symlinks, absolute/parent paths and mount crossings; there
@@ -238,7 +258,7 @@ hidden files and hardlinks). No writes or command execution are granted.
 
 ### Explicit file editing
 
-Use `workspace-write=/absolute/root` instead of `workspace=/absolute/root` to
+Use `--workspace-write /absolute/root` instead of `--workspace /absolute/root` to
 add the independently granted `workspace-edit` tool. It takes a relative path,
 nonempty old text and replacement text; the old text must occur exactly once,
 including overlapping matches. Existing regular UTF-8 files only, with one
@@ -261,8 +281,10 @@ retain authority if a directory is renamed by another process.
 An explicit workspace grant can additionally select fixed command aliases:
 
 ```sh
-phenix-agent openrouter local :memory: PROVIDER/MODEL env:OPENROUTER_API_KEY \
-  workspace-write=/absolute/project 'command:check=["/absolute/path/to/cargo","check"]'
+phenix-agent run --frontend terminal --profile local --provider openrouter \
+  --connection api --protocol chat-completions --model PROVIDER/MODEL \
+  --credential env:OPENROUTER_API_KEY --database :memory: \
+  --workspace-write /absolute/project --command 'check=["/absolute/path/to/cargo","check"]'
 ```
 
 The model sees the alias `check`, not authority to supply new executable names,
@@ -279,14 +301,17 @@ this remains cooperative, not arbitrary native callback preemption.
 
 ### OpenCode Console (Zen) and Go
 
-The launcher also accepts `opencode-zen` and `opencode-go`, or their
-`acp-`-prefixed forms. Each is an explicit endpoint and provider identity,
+Select `opencode-zen` or `opencode-go` using the provider option in either frontend. Each is an explicit endpoint and provider identity,
 with independently selected credentials. The Go endpoint is separate to avoid
 silently routing subscription requests to the balance-billed Console endpoint.
 
 ```sh
-phenix-agent opencode-go local :memory: glm-5.3 env:OPENCODE_GO_API_KEY
-phenix-agent acp-opencode-zen local /private/session-root kimi-k3 env:OPENCODE_API_KEY
+phenix-agent run --frontend terminal --profile local --provider opencode-go \
+  --connection api --protocol chat-completions --model glm-5.3 \
+  --credential env:OPENCODE_GO_API_KEY --database :memory:
+phenix-agent run --frontend acp --profile local --provider opencode-zen \
+  --connection api --protocol chat-completions --model kimi-k3 \
+  --credential env:OPENCODE_API_KEY --session-root /private/session-root
 ```
 
 These commands use the current Console inference URLs, not the older Zen
