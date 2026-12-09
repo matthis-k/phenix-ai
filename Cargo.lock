@@ -1396,6 +1396,7 @@ dependencies = [
  "phenix-provider",
  "phenix-provider-json",
  "phenix-provider-openai",
+ "phenix-provider-openrouter",
  "phenix-storage",
  "serde_json",
  "zeroize",
@@ -1500,6 +1501,17 @@ dependencies = [
  "serde_json",
  "sse-parse",
  "zeroize",
+]
+
+[[package]]
+name = "phenix-provider-openrouter"
+version = "0.1.0"
+dependencies = [
+ "phenix-graph",
+ "phenix-provider",
+ "phenix-provider-openai",
+ "phenix-provider-sse",
+ "serde_json",
 ]
 
 [[package]]

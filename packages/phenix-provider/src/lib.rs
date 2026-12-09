@@ -284,6 +284,22 @@ pub struct DiscoveryContext<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
 }
 
+/// A current observation of a credential at a provider-owned endpoint.
+/// Acceptance is neither proof of model entitlement nor a durable login state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialVerification {
+    Accepted,
+    Rejected,
+    Unsupported,
+}
+
+pub trait CredentialVerifier: Send + Sync {
+    fn verify(
+        &self,
+        context: DiscoveryContext<'_>,
+    ) -> Result<CredentialVerification, Failure>;
+}
+
 /// Catalog observations are not executable offers or proof of login.
 pub trait ModelDiscovery: Send + Sync {
     fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure>;
@@ -332,6 +348,7 @@ pub struct ConnectionDefinition {
     id: String,
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
+    verifier: Option<Arc<dyn CredentialVerifier>>,
     protocols: Vec<ProtocolDefinition>,
 }
 
@@ -353,8 +370,14 @@ impl ConnectionDefinition {
             id: id.into(),
             endpoint,
             auth: Arc::new(auth),
+            verifier: None,
             protocols,
         })
+    }
+
+    pub fn with_verifier(mut self, verifier: impl CredentialVerifier + 'static) -> Self {
+        self.verifier = Some(Arc::new(verifier));
+        self
     }
 }
 
@@ -602,6 +625,36 @@ impl ProviderInstance {
         self.authority.active.store(false, Ordering::Release);
     }
 
+    /// Ask the provider about this exact credential without inference or
+    /// implicit fallback. No observation is cached as authentication state.
+    pub fn verify_credentials(
+        &self,
+        plugins: &PluginSet,
+        limits: Limits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<CredentialVerification, Failure> {
+        self.factory.require_current(plugins)?;
+        require_active(&self.authority.active)?;
+        if cancelled() {
+            return Err(fail("credential verification cancelled"));
+        }
+        let Some(verifier) = &self.factory.connection.verifier else {
+            return Ok(CredentialVerification::Unsupported);
+        };
+        let outcome = verifier
+            .verify(DiscoveryContext {
+                authority: &self.authority,
+                limits,
+                cancelled: &cancelled,
+            })
+            .map_err(|error| error.with_lease(self.factory.lease.clone()))?;
+        if cancelled() {
+            return Err(fail("credential verification cancelled"));
+        }
+        require_active(&self.authority.active)?;
+        Ok(outcome)
+    }
+
     fn protocol(&self, plugins: &PluginSet, id: &str) -> Result<&ProtocolDefinition, Failure> {
         self.factory.require_current(plugins)?;
         require_active(&self.authority.active)?;
@@ -743,6 +796,53 @@ mod tests {
         }
     }
 
+    struct Verify;
+
+    impl CredentialVerifier for Verify {
+        fn verify(
+            &self,
+            context: DiscoveryContext<'_>,
+        ) -> Result<CredentialVerification, Failure> {
+            let target = context.authority.target("key")?;
+            let headers = target.authorize()?.into_headers();
+            Ok(if headers[0].as_str() == "authorization: Bearer fixture" {
+                CredentialVerification::Accepted
+            } else {
+                CredentialVerification::Rejected
+            })
+        }
+    }
+
+    #[test]
+    fn credential_verification_is_explicit_and_account_scoped() {
+        let connection = ConnectionDefinition::new(
+            "api",
+            Endpoint::new("https://example.org/v1").unwrap(),
+            ApiKey::bearer(),
+            vec![ProtocolDefinition::new(Fixture).unwrap()],
+        )
+        .unwrap()
+        .with_verifier(Verify);
+        let definition = ProviderDefinition::new("custom", vec![connection]).unwrap();
+        let (plugins, _) = loaded(definition);
+        let factory = select(&plugins);
+        let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
+        let instance = factory
+            .authorize(&plugins, account("local"), secret.clone())
+            .unwrap();
+        let verify = || instance.verify_credentials(&plugins, Limits::default(), || false);
+        assert_eq!(verify().unwrap(), CredentialVerification::Accepted);
+        secret.save(Zeroizing::new("other".into())).unwrap();
+        assert_eq!(verify().unwrap(), CredentialVerification::Rejected);
+        assert!(
+            instance
+                .verify_credentials(&plugins, Limits::default(), || true)
+                .is_err()
+        );
+        instance.revoke();
+        assert!(verify().is_err());
+    }
+
     #[test]
     fn endpoint_routes_cannot_escape_the_declared_base() {
         let endpoint = Endpoint::new("https://example.org/v1").unwrap();
@@ -811,6 +911,11 @@ mod tests {
             .unwrap();
         assert_ne!(a.account().id, b.account().id);
         assert_ne!(a.id(), b.id());
+        assert_eq!(
+            a.verify_credentials(&plugins, Limits::default(), || false)
+                .unwrap(),
+            CredentialVerification::Unsupported
+        );
         for route in ["../other", "//evil.org", "https://evil.org"] {
             assert!(a.authority.target(route).is_err());
         }

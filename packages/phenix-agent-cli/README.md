@@ -91,6 +91,19 @@ Local account metadata is not a remotely verified account identity and is not
 emitted by the CLI catalog command. Routing and account pools are outside the
 provider abstraction.
 
+### Credential verification
+
+```sh
+phenix-agent verify openrouter env:OPENROUTER_API_KEY
+```
+
+OpenRouter uses its authenticated current-key endpoint, not the public model
+catalog. A successful response is an observation about the credential at that
+moment, not model entitlement or a persistent login state. HTTP 401 is a
+credential rejection; transport failures and other HTTP errors remain errors.
+Providers without a declared verification method report unsupported. No
+inference request, credential mutation or retry is performed.
+
 ### Model catalog observation
 
 Use the selected provider and credential source to request its reported model IDs:

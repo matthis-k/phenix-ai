@@ -18,6 +18,7 @@ phenix-provider = { path = "../phenix-provider" }
 phenix-plugin = { path = "../phenix-plugins" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
+phenix-provider-openrouter = { path = "../phenix-provider-openrouter" }
 phenix-storage = { path = "../phenix-storage" }
 zeroize = "1"
 

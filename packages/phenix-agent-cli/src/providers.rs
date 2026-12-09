@@ -24,11 +24,7 @@ pub fn plugins() -> &'static PluginSet {
                 "https://api.openai.com/v1",
                 ChatCompletions::default(),
             ),
-            chat(
-                "openrouter",
-                "https://openrouter.ai/api/v1",
-                ChatCompletions::default(),
-            ),
+            phenix_provider_openrouter::definition().expect("trusted OpenRouter declaration"),
             chat(
                 "opencode-zen",
                 "https://opencode.ai/inference",
