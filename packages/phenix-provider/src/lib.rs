@@ -278,7 +278,7 @@ pub trait ModelProtocol: Send + Sync {
     }
 }
 
-pub struct DiscoveryContext<'a> {
+pub struct ObservationContext<'a> {
     pub authority: &'a RequestAuthority,
     pub limits: Limits,
     pub cancelled: &'a dyn Fn() -> bool,
@@ -294,15 +294,12 @@ pub enum CredentialVerification {
 }
 
 pub trait CredentialVerifier: Send + Sync {
-    fn verify(
-        &self,
-        context: DiscoveryContext<'_>,
-    ) -> Result<CredentialVerification, Failure>;
+    fn verify(&self, context: ObservationContext<'_>) -> Result<CredentialVerification, Failure>;
 }
 
 /// Catalog observations are not executable offers or proof of login.
 pub trait ModelDiscovery: Send + Sync {
-    fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure>;
+    fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure>;
 }
 
 pub struct ModelCatalog {
@@ -642,7 +639,7 @@ impl ProviderInstance {
             return Ok(CredentialVerification::Unsupported);
         };
         let outcome = verifier
-            .verify(DiscoveryContext {
+            .verify(ObservationContext {
                 authority: &self.authority,
                 limits,
                 cancelled: &cancelled,
@@ -710,7 +707,7 @@ impl ProviderInstance {
             return Err(fail("model catalog request cancelled"));
         }
         let models = discovery
-            .discover(DiscoveryContext {
+            .discover(ObservationContext {
                 authority: &self.authority,
                 limits,
                 cancelled: &cancelled,
@@ -785,7 +782,7 @@ mod tests {
     struct Catalog;
 
     impl ModelDiscovery for Catalog {
-        fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure> {
+        fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
             let target = context.authority.target("models")?;
             assert_eq!(target.url(), "https://example.org/v1/models");
             assert_eq!(
@@ -799,10 +796,7 @@ mod tests {
     struct Verify;
 
     impl CredentialVerifier for Verify {
-        fn verify(
-            &self,
-            context: DiscoveryContext<'_>,
-        ) -> Result<CredentialVerification, Failure> {
+        fn verify(&self, context: ObservationContext<'_>) -> Result<CredentialVerification, Failure> {
             let target = context.authority.target("key")?;
             let headers = target.authorize()?.into_headers();
             Ok(if headers[0].as_str() == "authorization: Bearer fixture" {

@@ -2,8 +2,8 @@
 //! The inference protocol is shared with other Chat Completions providers.
 use phenix_graph::Failure;
 use phenix_provider::{
-    ApiKey, ConnectionDefinition, CredentialVerification, CredentialVerifier, DiscoveryContext,
-    Endpoint, ProtocolDefinition, ProviderDefinition,
+    ApiKey, ConnectionDefinition, CredentialVerification, CredentialVerifier, Endpoint,
+    ObservationContext, ProtocolDefinition, ProviderDefinition,
 };
 use phenix_provider_openai::ChatCompletions;
 use phenix_provider_sse::{Error, Request, get_json};
@@ -22,10 +22,7 @@ pub fn definition() -> Result<ProviderDefinition, Failure> {
 struct KeyVerifier;
 
 impl CredentialVerifier for KeyVerifier {
-    fn verify(
-        &self,
-        context: DiscoveryContext<'_>,
-    ) -> Result<CredentialVerification, Failure> {
+    fn verify(&self, context: ObservationContext<'_>) -> Result<CredentialVerification, Failure> {
         // Documented authenticated endpoint, not the public model catalog.
         // https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key
         let target = context.authority.target("key")?;
@@ -57,9 +54,7 @@ fn interpret(
     // Require documented key metadata, not just an arbitrary successful HTTP
     // response. Never retain or return the label, which may contain key parts.
     let data = &value["data"];
-    if data["label"].as_str().is_none_or(str::is_empty)
-        || data["is_free_tier"].as_bool().is_none()
-    {
+    if data["label"].as_str().is_none_or(str::is_empty) || data["is_free_tier"].as_bool().is_none() {
         return Err(invalid());
     }
     Ok(CredentialVerification::Accepted)

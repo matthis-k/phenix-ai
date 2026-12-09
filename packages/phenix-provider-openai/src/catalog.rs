@@ -2,7 +2,7 @@
 //! inference entitlement, quota, or compatibility with the native Model.
 use super::{Limits, fail};
 use phenix_graph::Failure;
-use phenix_provider::{Authorization, DiscoveryContext, ModelDiscovery};
+use phenix_provider::{Authorization, ModelDiscovery, ObservationContext};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -19,7 +19,7 @@ impl OpenAiCatalog {
 }
 
 impl ModelDiscovery for OpenAiCatalog {
-    fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure> {
+    fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
         let target = context.authority.target(self.route)?;
         fetch_models(
             target.url(),
