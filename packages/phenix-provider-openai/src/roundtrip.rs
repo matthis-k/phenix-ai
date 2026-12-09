@@ -19,7 +19,9 @@ use zeroize::Zeroizing;
 
 fn fixture_authorize(credentials: Arc<MemorySecret>) -> Authorize {
     Arc::new(move || {
-        let key = credentials.load().map_err(|error| fail(error.to_string()))?;
+        let key = credentials
+            .load()
+            .map_err(|error| fail(error.to_string()))?;
         Authorization::header(
             "authorization",
             Zeroizing::new(format!("Bearer {}", key.as_str())),

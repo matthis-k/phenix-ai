@@ -88,7 +88,7 @@ pub struct Limits {
 }
 
 /// Request authorization is separate from authentication attempts and storage.
-/// A protocol receives only the explicitly bound, read-only credential source.
+/// An authentication implementation receives the host-bound, read-only source.
 /// Returned header values must not be logged or persisted.
 pub trait RequestAuthentication: Send + Sync {
     fn authorize(
@@ -157,11 +157,7 @@ impl Authorization {
         .with_header(name, value)
     }
 
-    pub fn with_header(
-        mut self,
-        name: &str,
-        value: Zeroizing<String>,
-    ) -> Result<Self, Failure> {
+    pub fn with_header(mut self, name: &str, value: Zeroizing<String>) -> Result<Self, Failure> {
         let lower = name.to_ascii_lowercase();
         if lower.is_empty()
             || !lower
@@ -169,9 +165,19 @@ impl Authorization {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             || matches!(
                 lower.as_str(),
-                "host" | "content-length" | "content-type" | "transfer-encoding"
-                    | "connection" | "upgrade" | "expect" | "te" | "trailer"
-                    | "accept" | "accept-encoding" | "cookie" | "set-cookie"
+                "host"
+                    | "content-length"
+                    | "content-type"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "upgrade"
+                    | "expect"
+                    | "te"
+                    | "trailer"
+                    | "accept"
+                    | "accept-encoding"
+                    | "cookie"
+                    | "set-cookie"
             )
             || lower.starts_with("proxy-")
             || value.is_empty()
@@ -599,9 +605,7 @@ mod tests {
         for name in ["Host", "Content-Length", "Proxy-Authorization", "bad:name"] {
             assert!(Authorization::header(name, Zeroizing::new("value".into())).is_err());
         }
-        assert!(
-            Authorization::header("x-key", Zeroizing::new("a\r\nb".into())).is_err()
-        );
+        assert!(Authorization::header("x-key", Zeroizing::new("a\r\nb".into())).is_err());
         let authorization = Authorization::header("x-key", Zeroizing::new("a".into())).unwrap();
         assert!(
             authorization
