@@ -51,7 +51,10 @@ impl<E> Error<E> {
     /// An inconclusive live observation, not proof that local code is correct.
     /// Never classify malformed responses, TLS errors, or cancelled work here.
     pub fn upstream_unavailable(&self) -> bool {
-        matches!(self, Self::Unavailable | Self::Status(429 | 500..=599))
+        matches!(
+            self,
+            Self::Unavailable | Self::PartialTimeout | Self::Status(429 | 500..=599)
+        )
     }
 }
 
@@ -268,9 +271,9 @@ mod tests {
             assert!(!Error::<std::convert::Infallible>::Status(status).upstream_unavailable());
         }
         assert!(Error::<std::convert::Infallible>::Unavailable.upstream_unavailable());
+        assert!(Error::<std::convert::Infallible>::PartialTimeout.upstream_unavailable());
         for error in [
             Error::<std::convert::Infallible>::Transfer,
-            Error::PartialTimeout,
             Error::Configuration,
             Error::ContentType,
             Error::Limit,
@@ -285,12 +288,7 @@ mod tests {
         // libcurl CURLE_OPERATION_TIMEDOUT.
         let timeout = curl::Error::new(28);
         let classify = |status, matching_type, received_body| {
-            classify_transfer_error::<()>(
-                &timeout,
-                status,
-                matching_type,
-                received_body,
-            )
+            classify_transfer_error::<()>(&timeout, status, matching_type, received_body)
         };
         assert!(matches!(classify(0, false, false), Error::Unavailable));
         assert!(matches!(classify(200, true, false), Error::Unavailable));
