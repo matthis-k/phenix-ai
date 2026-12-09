@@ -27,6 +27,19 @@ pub fn discover_models(
     let url = endpoint
         .catalog
         .ok_or_else(|| fail("provider has no declared model catalog"))?;
+    let models = fetch_models(url, credentials, limits, cancelled)?;
+    Ok(ModelCatalog {
+        provider: endpoint.provider_id().into(),
+        models,
+    })
+}
+
+fn fetch_models(
+    url: &str,
+    credentials: &dyn SecretSource,
+    limits: Limits,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<String>, Failure> {
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
@@ -50,10 +63,7 @@ pub fn discover_models(
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
-    Ok(ModelCatalog {
-        provider: endpoint.provider_id().into(),
-        models,
-    })
+    Ok(models)
 }
 
 fn parse(body: &[u8]) -> Result<Vec<String>, Failure> {
@@ -112,7 +122,6 @@ mod tests {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
-            let url = Box::leak(url.into_boxed_str());
             listener.set_nonblocking(true).unwrap();
             let server = thread::spawn(move || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -126,8 +135,12 @@ mod tests {
                         Err(error) => panic!("fixture accept: {error}"),
                     }
                 };
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(&mut socket);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -155,13 +168,8 @@ mod tests {
                 .unwrap();
             });
             let credential = MemorySecret::new(Zeroizing::new("fixture-key".into()));
-            let endpoint = ChatEndpoint {
-                provider: "fixture",
-                endpoint: "https://example.invalid/chat/completions",
-                catalog: Some(url),
-            };
-            let result = discover_models(
-                endpoint,
+            let result = fetch_models(
+                &url,
                 &credential,
                 Limits {
                     timeout: Some(Duration::from_secs(5)),
@@ -174,10 +182,7 @@ mod tests {
             if succeeds {
                 assert_eq!(
                     result.unwrap(),
-                    ModelCatalog {
-                        provider: "fixture".into(),
-                        models: vec!["fixture".into()],
-                    }
+                    vec!["fixture".to_owned()]
                 );
             } else {
                 assert!(result.is_err());

@@ -1,6 +1,6 @@
 //! Explicitly configured OpenAI Chat Completions provider.
-//! Uses the same ordinary Model contribution as mock providers. No provider
-//! discovery or environment credential fallback.
+//! Uses the same ordinary Model contribution as mock providers. Model catalog
+//! observations require explicit provider and credential selection; no fallback.
 
 use phenix_agent::{
     ModelInput,
@@ -17,9 +17,9 @@ use std::{sync::Arc, time::Duration};
 
 mod catalog;
 mod stream;
+mod tools;
 
 pub use catalog::{ModelCatalog, discover_models};
-mod tools;
 
 #[cfg(test)]
 mod roundtrip;
