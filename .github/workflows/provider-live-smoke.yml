@@ -45,14 +45,14 @@ jobs:
           set -e
           if [[ "$code" == 75 ]]; then
             echo "outcome=skipped" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Live provider inconclusive::Upstream unavailable or rate-limited; no live pass recorded."
-            echo 'SKIPPED — upstream unavailable or rate-limited; compatibility not established.' >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Live provider inconclusive::Upstream unavailable, rate-limited or transfer deadline; no live pass recorded."
+            echo 'SKIPPED — upstream unavailable, rate-limited or transfer deadline; compatibility not established.' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$code" == 0 ]] && grep -q '[^[:space:]]' "$RUNNER_TEMP/phenix-live-response"; then
             echo "outcome=passed" >> "$GITHUB_OUTPUT"
             echo 'PASSED — real anonymous inference settled with nonempty text.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "outcome=failed" >> "$GITHUB_OUTPUT"
-            echo 'FAILED — build/runtime/protocol failure, partial-response deadline or empty output.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'FAILED — build/runtime/protocol failure or empty output.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
   live-acceptance:

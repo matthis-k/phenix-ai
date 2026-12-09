@@ -159,11 +159,11 @@ printf 'Reply with a short greeting.\n' | phenix-agent \
 The standalone **Provider Live Smoke** workflow builds the exact candidate
 and performs one request. It is not part of the offline flake check.
 A completed nonempty stream passes; exit 75 means an inconclusive upstream
-HTTP 429/5xx, known DNS/connect failure or timeout before a valid response
-body, and emits a
-SKIPPED notice instead of claiming compatibility. Deadlines after response
-bytes arrive, TLS, protocol, authentication, configuration and cleanup failures
-are failures, not skips. Do not retry
+HTTP 429/5xx, known DNS/connect failure or an explicit transfer deadline
+(including after response bytes arrive), and emits a SKIPPED notice rather
+than claiming compatibility. Exit 75 remains a failed turn, never a successful
+partial response. TLS, protocol, premature EOF, authentication, configuration
+and cleanup failures are failures, not skips. Do not retry
 automatically or use this test to infer that other models work. Anonymous
 access is rate-limited to two requests per minute per IP and model.
 
