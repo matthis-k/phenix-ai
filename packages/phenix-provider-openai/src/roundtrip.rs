@@ -6,15 +6,28 @@ use phenix_agent::{
     harness::{self, Composition, Environment},
     tools::Tool,
 };
-use phenix_credentials::{MemorySecret, SecretStore};
+use phenix_credentials::{MemorySecret, SecretSource, SecretStore};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
+    time::Duration,
 };
 use zeroize::Zeroizing;
+
+fn fixture_authorize(credentials: Arc<MemorySecret>) -> Authorize {
+    Arc::new(move || {
+        let key = credentials
+            .load()
+            .map_err(|error| fail(error.to_string()))?;
+        Authorization::header(
+            "authorization",
+            Zeroizing::new(format!("Bearer {}", key.as_str())),
+        )
+    })
+}
 
 fn read_request(socket: &mut TcpStream, expected_key: &str) -> Value {
     socket
@@ -174,7 +187,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     context.clone(),
                     move || Backend {
                         endpoint: endpoint.clone(),
-                        credentials: credentials.clone(),
+                        authorize: fixture_authorize(credentials.clone()),
                         limits: Limits {
                             timeout: Some(Duration::from_secs(5)),
                             ..Default::default()
@@ -255,7 +268,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                 context.clone(),
                 move || Backend {
                     endpoint: endpoint.clone(),
-                    credentials: credentials.clone(),
+                    authorize: fixture_authorize(credentials.clone()),
                     limits: Limits {
                         timeout: Some(Duration::from_secs(30)),
                         ..Default::default()

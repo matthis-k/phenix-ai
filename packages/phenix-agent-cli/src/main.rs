@@ -6,15 +6,21 @@ use phenix_agent::{
     harness::{self, Composition, Environment},
     local::{FILES, READ_TEXT, ReadableFiles, read_text},
     mock::MockModel,
-    model::fake::{self, FakeArguments},
+    model::{
+        fake::{self, FakeArguments},
+        selection::ModelSelection,
+    },
     tools::Tool,
 };
 mod credentials;
 mod options;
+mod providers;
 mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
+use phenix_provider::{
+    AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
+};
 use phenix_provider_json::Codecs;
-use phenix_provider_openai::{ChatEndpoint, Limits};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -24,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter|opencode-zen|opencode-go> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter|acp-opencode-zen|acp-opencode-go> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <provider> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-<provider> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent providers\n       phenix-agent models <provider> <credential-source>\n       phenix-agent verify <provider> <credential-source>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -386,29 +392,49 @@ fn run_acp_read_fixture(
     })
 }
 
+fn authorize_provider(
+    factory: &ProviderFactory,
+    source: &str,
+) -> Result<ProviderInstance, Box<dyn Error + Send + Sync>> {
+    let account = AccountIdentity {
+        id: AccountId::generate(),
+        label: None,
+    };
+    if source == "anonymous" {
+        Ok(factory.authorize_anonymous(providers::plugins(), account)?)
+    } else {
+        Ok(factory.authorize(providers::plugins(), account, credentials::source(source)?)?)
+    }
+}
+
 fn chat_host(
-    endpoint: ChatEndpoint,
+    instance: &ProviderInstance,
     conversation: &Conversation,
     model: &str,
-    credential_source: &str,
     files: &LocalFiles,
     composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
-    let credentials = credentials::source(credential_source)?;
+    let owner = instance.plugin_id().to_owned();
     let environment = files.environment()?;
     let codecs = files.codecs()?;
-    harness::try_compose(
-        |context| {
-            phenix_provider_openai::chat_provider(
-                endpoint,
-                model.to_owned(),
+    let models = harness::Models::new().try_with_provider(owner.clone(), |context| {
+        instance
+            .model(
+                providers::plugins(),
+                "chat-completions",
+                model,
                 conversation.context(context.clone()),
-                credentials,
                 codecs,
                 provider_limits,
             )
-            .map_err(|error| io::Error::other(error.to_string()).into())
+            .map_err(Into::into)
+    });
+    harness::compose_selected(
+        models,
+        ModelSelection {
+            offer: Some(phenix_kernel::Key::new(owner, "model")),
+            ..Default::default()
         },
         environment,
         BTreeMap::new(),
@@ -489,7 +515,7 @@ fn session_history(
 
 #[cfg(unix)]
 fn run_acp_chat(
-    endpoint: ChatEndpoint,
+    endpoint: ProviderFactory,
     root: &Path,
     model: &str,
     credential_source: &str,
@@ -500,14 +526,13 @@ fn run_acp_chat(
     if model.trim().is_empty() {
         return Err(io::Error::other("model must not be empty").into());
     }
-    credentials::source(credential_source)?;
+    let instance = authorize_provider(&endpoint, credential_source)?;
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
         let host = chat_host(
-            endpoint,
+            &instance,
             &conversation,
             model,
-            credential_source,
             &files,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
@@ -525,7 +550,7 @@ fn run_acp_chat(
 
 #[cfg(not(unix))]
 fn run_acp_chat(
-    _: ChatEndpoint,
+    _: ProviderFactory,
     _: &Path,
     _: &str,
     _: &str,
@@ -533,19 +558,6 @@ fn run_acp_chat(
     _: &options::RunOptions,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
-}
-
-// The launcher's explicit host policy maps a name to a trusted declaration.
-// The provider adapter itself does not need to know these CLI names.
-fn chat_endpoint(name: &str) -> Option<ChatEndpoint> {
-    [
-        ChatEndpoint::OPENAI,
-        ChatEndpoint::OPENROUTER,
-        ChatEndpoint::OPENCODE_ZEN,
-        ChatEndpoint::OPENCODE_GO,
-    ]
-    .into_iter()
-    .find(|endpoint| endpoint.provider_id() == name)
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -560,6 +572,54 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         return credentials::manage(action, slot);
     }
     let (options, args) = options::parse(args)?;
+    if args == ["providers"] {
+        println!("{}", serde_json::to_string(&providers::ids())?);
+        return Ok(());
+    }
+    if let [command, provider, source] = args
+        && command == "verify"
+    {
+        let factory = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
+        let instance = authorize_provider(&factory, source)?;
+        match instance.verify_credentials(providers::plugins(), options.provider, || false)? {
+            CredentialVerification::Accepted => println!("accepted"),
+            CredentialVerification::Rejected => {
+                return Err(io::Error::other("provider rejected credential").into());
+            }
+            CredentialVerification::Unsupported => {
+                return Err(
+                    io::Error::other("provider has no credential verification method").into(),
+                );
+            }
+        }
+        return Ok(());
+    }
+    if let [command, provider, source] = args
+        && command == "models"
+    {
+        let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
+        let bound = authorize_provider(&endpoint, source)?;
+        let catalog = bound
+            .discover(
+                providers::plugins(),
+                "chat-completions",
+                options.provider,
+                || false,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "plugin": catalog.plugin,
+                "revision": catalog.revision,
+                "provider": catalog.provider,
+                "connection": catalog.connection,
+                "protocol": catalog.protocol,
+                "models": catalog.models,
+            })
+        );
+        return Ok(());
+    }
     let limits = options.turn;
     if let [frontend, profile] = args
         && frontend == "acp-fake"
@@ -584,7 +644,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         credential_source,
         grants @ ..,
     ] = args
-        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(chat_endpoint)
+        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(providers::select)
         && profile == "local"
     {
         return run_acp_chat(
@@ -603,7 +663,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             (backend, profile, path)
         }
         [backend, profile, path, model, _, ..]
-            if chat_endpoint(backend).is_some()
+            if providers::select(backend).is_some()
                 && profile == "local"
                 && !model.trim().is_empty() =>
         {
@@ -635,11 +695,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             composition,
         )?
     } else {
+        let factory = providers::select(backend).ok_or_else(|| io::Error::other(USAGE))?;
+        let instance = authorize_provider(&factory, &args[4])?;
         chat_host(
-            chat_endpoint(backend).ok_or_else(|| io::Error::other(USAGE))?,
+            &instance,
             &conversation,
             &args[3],
-            &args[4],
             &LocalFiles::parse(&args[5..])?,
             composition,
             options.provider,
@@ -673,6 +734,29 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     Ok(())
 }
 
+/// Preserve structured upstream evidence through the graph and frontend.
+/// Cleanup failures always win over an inconclusive remote observation.
+fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
+    loop {
+        if error.is::<phenix_agent::frontend::TurnFailure>()
+            || error
+                .downcast_ref::<phenix_graph::Failure>()
+                .is_some_and(|failure| !failure.cleanup().is_empty())
+        {
+            return false;
+        }
+        if let Some(transport) =
+            error.downcast_ref::<phenix_provider_sse::Error<phenix_graph::Failure>>()
+        {
+            return transport.upstream_unavailable();
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return false,
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
@@ -683,7 +767,11 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            std::process::ExitCode::FAILURE
+            if upstream_unavailable(error.as_ref()) {
+                std::process::ExitCode::from(75)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
     }
 }
@@ -693,6 +781,21 @@ mod tests {
     use super::{lock_session_root, session_history};
     use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    #[test]
+    fn live_failure_classification_uses_typed_cause_not_error_text() {
+        use phenix_graph::Failure;
+        use phenix_provider_sse::Error;
+        let unavailable = Failure::external("remote failed", Error::<Failure>::Status(503));
+        assert!(super::upstream_unavailable(&unavailable));
+        assert!(!super::upstream_unavailable(&Failure::application_message(
+            "HTTP status 503"
+        )));
+        let malformed = Failure::external("remote failed", Error::<Failure>::ContentType);
+        assert!(!super::upstream_unavailable(&malformed));
+        let cleanup = unavailable.with_cleanup(Failure::application_message("cleanup failed"));
+        assert!(!super::upstream_unavailable(&cleanup));
+    }
 
     #[test]
     fn acp_session_storage_refuses_shared_roots_and_isolates_sessions() {

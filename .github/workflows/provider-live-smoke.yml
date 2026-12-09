@@ -1,0 +1,63 @@
+name: "Provider Live Smoke"
+on:
+  pull_request:
+    paths:
+      - "packages/phenix-provider*/**"
+      - "packages/phenix-agent-cli/**"
+      - "Cargo.lock"
+      - "flake.nix"
+      - ".github/workflows/provider-live-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-live-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      outcome: ${{ steps.live.outputs.outcome }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - name: Build and verify installed executable
+        run: nix build .#phenix-agent
+      - name: One anonymous streaming request
+        id: live
+        shell: bash
+        run: |
+          set +e
+          printf 'Reply with a short greeting.\n' | ./result/bin/phenix-agent \
+            --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
+            ovhcloud-anonymous local :memory: Olala-v1.0-mini-7A1B anonymous \
+            > "$RUNNER_TEMP/phenix-live-response"
+          code=$?
+          set -e
+          if [[ "$code" == 75 ]]; then
+            echo "outcome=skipped" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Live provider inconclusive::Upstream unavailable, rate-limited or transfer deadline; no live pass recorded."
+            echo 'SKIPPED — upstream unavailable, rate-limited or transfer deadline; compatibility not established.' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$code" == 0 ]] && grep -q '[^[:space:]]' "$RUNNER_TEMP/phenix-live-response"; then
+            echo "outcome=passed" >> "$GITHUB_OUTPUT"
+            echo 'PASSED — real anonymous inference settled with nonempty text.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "outcome=failed" >> "$GITHUB_OUTPUT"
+            echo 'FAILED — build/runtime/protocol failure or empty output.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+  live-acceptance:
+    needs: probe
+    if: needs.probe.outputs.outcome == 'passed'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "Live inference verified for this exact candidate and model."

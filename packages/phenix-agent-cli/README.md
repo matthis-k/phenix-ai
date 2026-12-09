@@ -66,6 +66,147 @@ command-line arguments. Remove a stored key with
 `phenix-agent credential clear <source>`. Neither command accepts env sources.
 No fallback, automatic login or OAuth provider flow is implied.
 
+### Provider authoring
+
+Provider declarations live in `src/providers.rs`. A compatible provider is
+composed from a trusted endpoint, an explicit request authentication method and
+a protocol adapter. The shared `phenix-provider` crate validates connection and
+protocol selection and delegates model construction to the existing native
+`Model` contribution. Discovery is independently replaceable. Provider login
+and account lifecycle are separate from request authorization; this launcher
+still selects one credential source explicitly. The host binds that source to
+one exact committed provider plugin revision, connection and local account
+ID through a `ProviderFactory`. Each authorization constructs an independent
+`ProviderInstance` with its own grant ID. Clones share that grant. Account
+IDs may be persisted by a host; optional display labels are metadata only.
+One ACP launcher reuses its authorized instance across sessions, while model
+backends remain session-local. The current CLI generates an ephemeral account
+ID and supplies no label; it does not persist account metadata. An instance
+explicitly selects a protocol for discovery or model creation. Revoking an instance denies future request authorization across its
+clones but leaves other instances and the shared credential source unchanged.
+Already authorized requests may finish. Protocol adapters receive only a narrow
+request authority for relative routes within the connection, not raw secrets.
+New model and discovery construction rejects stale or foreign plugin revisions.
+Local account metadata is not a remotely verified account identity and is not
+emitted by the CLI catalog command. Routing and account pools are outside the
+provider abstraction.
+
+### Built-in provider declarations
+
+`phenix-agent providers` lists the loaded provider IDs. Every declaration uses
+the same explicit host selection, account/instance lifecycle, credential source
+and native model contribution. The terminal and ACP launchers use the same
+inventory; adding a standard bearer-auth compatible endpoint does not require
+editing either frontend, the graph, or credential management.
+
+These declarations target the documented Chat Completions interfaces, not every
+model or feature a provider advertises. Live interoperability remains unverified.
+In particular, reasoning continuation, parallel tool calls, provider-specific
+request parameters, usage reporting and native protocol support require separate
+acceptance. A catalog lists observations, not executable offers.
+
+| Provider ID | API base | Catalog route declared |
+| --- | --- | --- |
+| openai | `https://api.openai.com/v1` | yes |
+| openrouter | `https://openrouter.ai/api/v1` | yes |
+| opencode-zen | `https://opencode.ai/inference` | yes |
+| opencode-go | `https://opencode.ai/inference/go` | yes |
+| deepseek | `https://api.deepseek.com` | yes |
+| groq | `https://api.groq.com/openai/v1` | yes |
+| gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | yes |
+| mistral | `https://api.mistral.ai/openai/v1` (public preview) | no |
+| together | `https://api.together.ai/v1` | no |
+| cerebras | `https://api.cerebras.ai/v1` | no |
+| zai | `https://api.z.ai/api/paas/v4` | no |
+| ovhcloud-anonymous | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | no |
+
+The last five use explicit model IDs until their discovery format and route
+are validated. Gemini's compatibility endpoint is beta and does not replace
+a native GenerateContent adapter. References for the additional endpoints:
+
+- https://api-docs.deepseek.com/api/create-chat-completion/
+- https://console.groq.com/docs/openai
+- https://ai.google.dev/gemini-api/docs/openai
+- https://docs.mistral.ai/inference/conversations/chat-completion
+- https://docs.together.ai/docs/inference/openai-compatibility
+- https://inference-docs.cerebras.ai/resources/openai
+- https://docs.z.ai/guides/capabilities/mcp-call
+
+Example using a declared provider and an explicitly selected compatible model:
+
+```sh
+phenix-agent groq local :memory: MODEL env:GROQ_API_KEY
+phenix-agent acp-deepseek local /private/session-root MODEL env:DEEPSEEK_API_KEY
+```
+
+OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
+protocol work, not new endpoint declarations. ChatGPT subscription auth requires
+its own supported login lifecycle. xAI's current Responses interface is a
+target of the Responses adapter rather than adding a new legacy integration.
+
+### Anonymous live smoke test
+
+OVHcloud documents anonymous access and lists Olala-v1.0-mini-7A1B as free.
+Use an explicitly anonymous connection (never a dummy or fallback API key).
+Send only synthetic prompts; do not grant any local tools for this smoke test.
+
+```sh
+printf 'Reply with a short greeting.\n' | phenix-agent \
+  --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
+  ovhcloud-anonymous local :memory: Olala-v1.0-mini-7A1B anonymous
+```
+
+The standalone **Provider Live Smoke** workflow builds the exact candidate
+and performs one request. It is not part of the offline flake check.
+A completed nonempty stream passes; exit 75 means an inconclusive upstream
+HTTP 429/5xx, known DNS/connect failure or an explicit transfer deadline
+(including after response bytes arrive), and emits a SKIPPED notice rather
+than claiming compatibility. Exit 75 remains a failed turn, never a successful
+partial response. TLS, protocol, premature EOF, authentication, configuration
+and cleanup failures are failures, not skips. Do not retry
+automatically or use this test to infer that other models work. Anonymous
+access is rate-limited to two requests per minute per IP and model.
+
+References:
+- https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started
+- https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/olala-v1-0-mini-7a1b/
+
+### Credential verification
+
+```sh
+phenix-agent verify openrouter env:OPENROUTER_API_KEY
+```
+
+OpenRouter uses its authenticated current-key endpoint, not the public model
+catalog. A successful response is an observation about the credential at that
+moment, not model entitlement or a persistent login state. HTTP 401 is a
+credential rejection; transport failures and other HTTP errors remain errors.
+Providers without a declared verification method report unsupported. No
+inference request, credential mutation or retry is performed.
+
+### Model catalog observation
+
+Use the selected provider and credential source to request its reported model IDs:
+
+```sh
+phenix-agent models openai env:OPENAI_API_KEY
+phenix-agent models openrouter env:OPENROUTER_API_KEY
+phenix-agent models opencode-go env:OPENCODE_GO_API_KEY
+phenix-agent models opencode-zen env:OPENCODE_API_KEY
+```
+
+The command returns JSON with the plugin/revision, provider, connection,
+protocol and sorted model IDs. The
+catalog endpoint is fixed by the provider declaration, not derived from user or
+model input. Optional `--provider-timeout-seconds` and `--provider-response-bytes`
+apply to this request. A catalog response is an observation, not proof of
+inference entitlement, available quota, protocol compatibility or an authenticated
+ACP connection. Some providers offer public catalogs. No model is implicitly
+selected and no session or credentials are changed. The manually selected
+Chat Completions model has no asserted model-specific capabilities: the
+adapter's support for streaming, tools and usage does not establish that the
+remote model supports these features.
+
 ### OpenRouter
 
 Both launchers also support an explicitly selected OpenRouter Chat Completions
