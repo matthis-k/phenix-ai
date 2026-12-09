@@ -400,12 +400,11 @@ fn chat_host(
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let owner = endpoint.plugin_id().to_owned();
-    let bound = endpoint
-        .authorize(
-            providers::plugins(),
-            credential_source,
-            credentials::source(credential_source)?,
-        )?;
+    let bound = endpoint.authorize(
+        providers::plugins(),
+        credential_source,
+        credentials::source(credential_source)?,
+    )?;
     let environment = files.environment()?;
     let codecs = files.codecs()?;
     let models = harness::Models::new().try_with_provider(owner.clone(), |context| {

@@ -779,7 +779,9 @@ mod tests {
         let (mut plugins, key) = loaded(declaration());
         let selected = select(&plugins);
         let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
-        let bound = selected.authorize(&plugins, "local", secret.clone()).unwrap();
+        let bound = selected
+            .authorize(&plugins, "local", secret.clone())
+            .unwrap();
         let (foreign, _) = loaded(declaration());
         assert!(
             selected
@@ -813,10 +815,7 @@ mod tests {
                 .is_ok()
         );
         plugins.unload(&key).unwrap();
-        assert!(
-            ProviderFactory::select(&plugins, "provider.custom", "custom", "api")
-                .is_err()
-        );
+        assert!(ProviderFactory::select(&plugins, "provider.custom", "custom", "api").is_err());
     }
 
     #[test]
@@ -854,10 +853,7 @@ mod tests {
         assert!(ProviderDefinition::new("custom", vec![connection(), connection()]).is_err());
         let provider = ProviderDefinition::new("custom", vec![connection()]).unwrap();
         let (plugins, _) = loaded(provider);
-        assert!(
-            ProviderFactory::select(&plugins, "provider.custom", "custom", "missing")
-                .is_err()
-        );
+        assert!(ProviderFactory::select(&plugins, "provider.custom", "custom", "missing").is_err());
         let selected = select(&plugins);
         let credential = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
         assert!(
