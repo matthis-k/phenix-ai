@@ -796,7 +796,10 @@ mod tests {
     struct Verify;
 
     impl CredentialVerifier for Verify {
-        fn verify(&self, context: ObservationContext<'_>) -> Result<CredentialVerification, Failure> {
+        fn verify(
+            &self,
+            context: ObservationContext<'_>,
+        ) -> Result<CredentialVerification, Failure> {
             let target = context.authority.target("key")?;
             let headers = target.authorize()?.into_headers();
             Ok(if headers[0].as_str() == "authorization: Bearer fixture" {

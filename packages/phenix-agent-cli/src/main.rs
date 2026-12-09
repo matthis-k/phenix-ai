@@ -582,7 +582,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
                 return Err(io::Error::other("provider rejected credential").into());
             }
             CredentialVerification::Unsupported => {
-                return Err(io::Error::other("provider has no credential verification method").into());
+                return Err(
+                    io::Error::other("provider has no credential verification method").into(),
+                );
             }
         }
         return Ok(());

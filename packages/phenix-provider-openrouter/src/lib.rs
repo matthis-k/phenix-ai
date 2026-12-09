@@ -54,7 +54,8 @@ fn interpret(
     // Require documented key metadata, not just an arbitrary successful HTTP
     // response. Never retain or return the label, which may contain key parts.
     let data = &value["data"];
-    if data["label"].as_str().is_none_or(str::is_empty) || data["is_free_tier"].as_bool().is_none() {
+    if data["label"].as_str().is_none_or(str::is_empty) || data["is_free_tier"].as_bool().is_none()
+    {
         return Err(invalid());
     }
     Ok(CredentialVerification::Accepted)
@@ -67,8 +68,10 @@ mod tests {
     #[test]
     fn only_a_valid_key_observation_is_accepted() {
         assert_eq!(
-            interpret(Ok(br#"{"data":{"label":"redacted","is_free_tier":false}}"#.to_vec()))
-                .unwrap(),
+            interpret(Ok(
+                br#"{"data":{"label":"redacted","is_free_tier":false}}"#.to_vec()
+            ))
+            .unwrap(),
             CredentialVerification::Accepted
         );
         assert_eq!(
