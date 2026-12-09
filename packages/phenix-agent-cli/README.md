@@ -91,6 +91,58 @@ Local account metadata is not a remotely verified account identity and is not
 emitted by the CLI catalog command. Routing and account pools are outside the
 provider abstraction.
 
+### Built-in provider declarations
+
+`phenix-agent providers` lists the loaded provider IDs. Every declaration uses
+the same explicit host selection, account/instance lifecycle, credential source
+and native model contribution. The terminal and ACP launchers use the same
+inventory; adding a standard bearer-auth compatible endpoint does not require
+editing either frontend, the graph, or credential management.
+
+These declarations target the documented Chat Completions interfaces, not every
+model or feature a provider advertises. Live interoperability remains unverified.
+In particular, reasoning continuation, parallel tool calls, provider-specific
+request parameters, usage reporting and native protocol support require separate
+acceptance. A catalog lists observations, not executable offers.
+
+| Provider ID | API base | Catalog route declared |
+| --- | --- | --- |
+| openai | `https://api.openai.com/v1` | yes |
+| openrouter | `https://openrouter.ai/api/v1` | yes |
+| opencode-zen | `https://opencode.ai/inference` | yes |
+| opencode-go | `https://opencode.ai/inference/go` | yes |
+| deepseek | `https://api.deepseek.com` | yes |
+| groq | `https://api.groq.com/openai/v1` | yes |
+| gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | yes |
+| mistral | `https://api.mistral.ai/openai/v1` (public preview) | no |
+| together | `https://api.together.ai/v1` | no |
+| cerebras | `https://api.cerebras.ai/v1` | no |
+| zai | `https://api.z.ai/api/paas/v4` | no |
+
+The last four use explicit model IDs until their discovery format and route
+are validated. Gemini's compatibility endpoint is beta and does not replace
+a native GenerateContent adapter. References for the additional endpoints:
+
+- https://api-docs.deepseek.com/api/create-chat-completion/
+- https://console.groq.com/docs/openai
+- https://ai.google.dev/gemini-api/docs/openai
+- https://docs.mistral.ai/inference/conversations/chat-completion
+- https://docs.together.ai/docs/inference/openai-compatibility
+- https://inference-docs.cerebras.ai/resources/openai
+- https://docs.z.ai/guides/capabilities/mcp-call
+
+Example using a declared provider and an explicitly selected compatible model:
+
+```sh
+phenix-agent groq local :memory: MODEL env:GROQ_API_KEY
+phenix-agent acp-deepseek local /private/session-root MODEL env:DEEPSEEK_API_KEY
+```
+
+OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
+protocol work, not new endpoint declarations. ChatGPT subscription auth requires
+its own supported login lifecycle. xAI's current Responses interface is a
+target of the Responses adapter rather than adding a new legacy integration.
+
 ### Credential verification
 
 ```sh

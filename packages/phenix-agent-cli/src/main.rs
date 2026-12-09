@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <openai|openrouter|opencode-zen|opencode-go> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent <acp-openai|acp-openrouter|acp-opencode-zen|acp-opencode-go> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent models <openai|openrouter|opencode-zen|opencode-go> <credential-source>\n       phenix-agent verify <provider> <credential-source>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
+const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <provider> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-<provider> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent providers\n       phenix-agent models <provider> <credential-source>\n       phenix-agent verify <provider> <credential-source>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -571,6 +571,10 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         return credentials::manage(action, slot);
     }
     let (options, args) = options::parse(args)?;
+    if args == ["providers"] {
+        println!("{}", serde_json::to_string(&providers::ids())?);
+        return Ok(());
+    }
     if let [command, provider, source] = args
         && command == "verify"
     {
