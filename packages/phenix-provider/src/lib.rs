@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use url::Url;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 fn fail(message: &str) -> Failure {
@@ -294,8 +295,9 @@ pub struct ModelCatalog {
     pub provider: String,
     pub connection: String,
     pub protocol: String,
-    /// Local account label, not a provider-verified remote identity.
-    pub account: String,
+    /// Local account metadata, not a provider-verified remote identity.
+    pub account: AccountIdentity,
+    pub instance: InstanceId,
     pub models: Vec<String>,
 }
 
@@ -420,6 +422,43 @@ impl PluginInstance for ProviderDefinition {
 
 type ProviderLease = Arc<ContributionHandle<ProviderDefinition>>;
 
+/// Durable local account identity chosen by the host. A caller may restore
+/// this ID from its own persisted account metadata. It grants no authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AccountId(Uuid);
+
+impl AccountId {
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    pub fn as_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+/// Optional UI metadata. Names do not participate in credential binding.
+#[derive(Clone, Debug)]
+pub struct AccountIdentity {
+    pub id: AccountId,
+    pub label: Option<String>,
+}
+
+/// Identity of one local authorization grant. Clones retain it; new grants
+/// get distinct IDs, including grants for the same account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InstanceId(Uuid);
+
+impl InstanceId {
+    pub fn as_uuid(self) -> Uuid {
+        self.0
+    }
+}
+
 /// Host-selected factory for one connection of an exact loaded definition.
 /// No credentials or account state live in the factory.
 #[derive(Clone)]
@@ -486,16 +525,19 @@ impl ProviderFactory {
     pub fn authorize(
         &self,
         plugins: &PluginSet,
-        account: &str,
+        account: AccountIdentity,
         credential: Arc<dyn SecretSource>,
     ) -> Result<ProviderInstance, Failure> {
         self.require_current(plugins)?;
-        if account.trim().is_empty() || account.chars().any(char::is_control) {
-            return Err(fail("invalid local account identity"));
+        if account.label.as_ref().is_some_and(|label| {
+            label.trim().is_empty() || label.chars().any(char::is_control)
+        }) {
+            return Err(fail("invalid account display label"));
         }
         Ok(ProviderInstance {
             factory: self.clone(),
-            account: account.into(),
+            account,
+            id: InstanceId(Uuid::new_v4()),
             authority: RequestAuthority {
                 endpoint: self.connection.endpoint.clone(),
                 auth: self.connection.auth.clone(),
@@ -512,7 +554,8 @@ impl ProviderFactory {
 #[derive(Clone)]
 pub struct ProviderInstance {
     factory: ProviderFactory,
-    account: String,
+    account: AccountIdentity,
+    id: InstanceId,
     authority: RequestAuthority,
 }
 
@@ -538,6 +581,18 @@ impl PluginInstance for BoundModel {
 }
 
 impl ProviderInstance {
+    pub fn id(&self) -> InstanceId {
+        self.id
+    }
+
+    pub fn account(&self) -> &AccountIdentity {
+        &self.account
+    }
+
+    pub fn plugin_id(&self) -> &str {
+        self.factory.plugin_id()
+    }
+
     /// Deny future authorization through this instance and all its clones.
     /// Does not clear a shared credential store, revoke a remote token, or
     /// cancel requests already authorized and in flight.
@@ -617,6 +672,7 @@ impl ProviderInstance {
             connection: self.factory.connection.id.clone(),
             protocol: protocol.id.clone(),
             account: self.account.clone(),
+            instance: self.id,
             models,
         })
     }
@@ -638,6 +694,13 @@ mod tests {
 
     fn select(plugins: &PluginSet) -> ProviderFactory {
         ProviderFactory::select(plugins, "provider.custom", "custom", "api").unwrap()
+    }
+
+    fn account(label: &str) -> AccountIdentity {
+        AccountIdentity {
+            id: AccountId::generate(),
+            label: Some(label.into()),
+        }
     }
 
     struct Fixture;
@@ -737,8 +800,15 @@ mod tests {
         let selected = select(&plugins);
         let first = Arc::new(MemorySecret::new(Zeroizing::new("first".into())));
         let second = Arc::new(MemorySecret::new(Zeroizing::new("second".into())));
-        let a = selected.authorize(&plugins, "a", first.clone()).unwrap();
-        let b = selected.authorize(&plugins, "b", second).unwrap();
+        let personal = account("Personal");
+        let a = selected
+            .authorize(&plugins, personal.clone(), first.clone())
+            .unwrap();
+        let b = selected
+            .authorize(&plugins, account("Personal"), second)
+            .unwrap();
+        assert_ne!(a.account().id, b.account().id);
+        assert_ne!(a.id(), b.id());
         for route in ["../other", "//evil.org", "https://evil.org"] {
             assert!(a.authority.target(route).is_err());
         }
@@ -753,7 +823,12 @@ mod tests {
             "authorization: Bearer second"
         );
         let a_clone = a.clone();
-        let same_source = selected.authorize(&plugins, "a", first.clone()).unwrap();
+        assert_eq!(a.id(), a_clone.id());
+        let same_source = selected
+            .authorize(&plugins, personal, first.clone())
+            .unwrap();
+        assert_eq!(a.account().id, same_source.account().id);
+        assert_ne!(a.id(), same_source.id());
         a.revoke();
         assert!(a_target.authorize().is_err());
         assert!(a_clone.authority.target("models").is_err());
@@ -780,18 +855,18 @@ mod tests {
         let selected = select(&plugins);
         let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
         let bound = selected
-            .authorize(&plugins, "local", secret.clone())
+            .authorize(&plugins, account("local"), secret.clone())
             .unwrap();
         let (foreign, _) = loaded(declaration());
         assert!(
             selected
-                .authorize(&foreign, "local", secret.clone())
+                .authorize(&foreign, account("local"), secret.clone())
                 .is_err()
         );
         plugins.reload(&key, declaration()).unwrap();
         assert!(
             selected
-                .authorize(&plugins, "local", secret.clone())
+                .authorize(&plugins, account("local"), secret.clone())
                 .is_err()
         );
         let failure = bound
@@ -811,7 +886,7 @@ mod tests {
         );
         assert!(
             select(&plugins)
-                .authorize(&plugins, "local", secret)
+                .authorize(&plugins, account("local"), secret)
                 .is_ok()
         );
         plugins.unload(&key).unwrap();
@@ -858,11 +933,11 @@ mod tests {
         let credential = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
         assert!(
             selected
-                .authorize(&plugins, "", credential.clone())
+                .authorize(&plugins, account(""), credential.clone())
                 .is_err()
         );
         let bound = selected
-            .authorize(&plugins, "personal", credential)
+            .authorize(&plugins, account("personal"), credential)
             .unwrap();
         assert!(
             bound
@@ -877,13 +952,16 @@ mod tests {
         assert_eq!(catalog.provider, "custom");
         assert_eq!(catalog.connection, "api");
         assert_eq!(catalog.protocol, "fixture");
-        assert_eq!(catalog.account, "personal");
+        assert_eq!(catalog.account.label.as_deref(), Some("personal"));
+        assert_eq!(catalog.account.id, bound.account().id);
+        assert_eq!(catalog.instance, bound.id());
         assert_eq!(catalog.models, vec!["observed".to_owned()]);
         let alternate = bound
             .discover(&plugins, "alternate", Limits::default(), || false)
             .unwrap();
         assert_eq!(alternate.protocol, "alternate");
-        assert_eq!(alternate.account, catalog.account);
+        assert_eq!(alternate.account.id, catalog.account.id);
+        assert_eq!(alternate.instance, catalog.instance);
         assert_eq!(alternate.models, catalog.models);
         assert!(
             bound

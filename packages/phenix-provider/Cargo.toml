@@ -10,4 +10,5 @@ phenix-graph = { path = "../phenix-graphs" }
 phenix-plugin = { path = "../phenix-plugins" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 zeroize = "1"

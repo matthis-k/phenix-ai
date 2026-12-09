@@ -17,7 +17,7 @@ mod options;
 mod providers;
 mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
-use phenix_provider::{Limits, ProviderFactory};
+use phenix_provider::{AccountId, AccountIdentity, Limits, ProviderFactory, ProviderInstance};
 use phenix_provider_json::Codecs;
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
@@ -390,25 +390,33 @@ fn run_acp_read_fixture(
     })
 }
 
+fn authorize_provider(
+    factory: &ProviderFactory,
+    source: &str,
+) -> Result<ProviderInstance, Box<dyn Error + Send + Sync>> {
+    Ok(factory.authorize(
+        providers::plugins(),
+        AccountIdentity {
+            id: AccountId::generate(),
+            label: None,
+        },
+        credentials::source(source)?,
+    )?)
+}
+
 fn chat_host(
-    endpoint: ProviderFactory,
+    instance: &ProviderInstance,
     conversation: &Conversation,
     model: &str,
-    credential_source: &str,
     files: &LocalFiles,
     composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
-    let owner = endpoint.plugin_id().to_owned();
-    let bound = endpoint.authorize(
-        providers::plugins(),
-        credential_source,
-        credentials::source(credential_source)?,
-    )?;
+    let owner = instance.plugin_id().to_owned();
     let environment = files.environment()?;
     let codecs = files.codecs()?;
     let models = harness::Models::new().try_with_provider(owner.clone(), |context| {
-        bound
+        instance
             .model(
                 providers::plugins(),
                 "chat-completions",
@@ -515,14 +523,13 @@ fn run_acp_chat(
     if model.trim().is_empty() {
         return Err(io::Error::other("model must not be empty").into());
     }
-    credentials::source(credential_source)?;
+    let instance = authorize_provider(&endpoint, credential_source)?;
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
         let host = chat_host(
-            endpoint.clone(),
+            &instance,
             &conversation,
             model,
-            credential_source,
             &files,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
@@ -566,9 +573,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         && command == "models"
     {
         let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
-        let bound = endpoint
-            .authorize(providers::plugins(), source, credentials::source(source)?)
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let bound = authorize_provider(&endpoint, source)?;
         let catalog = bound
             .discover(
                 providers::plugins(),
@@ -665,11 +670,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             composition,
         )?
     } else {
+        let factory = providers::select(backend).ok_or_else(|| io::Error::other(USAGE))?;
+        let instance = authorize_provider(&factory, &args[4])?;
         chat_host(
-            providers::select(backend).ok_or_else(|| io::Error::other(USAGE))?,
+            &instance,
             &conversation,
             &args[3],
-            &args[4],
             &LocalFiles::parse(&args[5..])?,
             composition,
             options.provider,

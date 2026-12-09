@@ -1473,6 +1473,7 @@ dependencies = [
  "phenix-plugin",
  "phenix-provider-json",
  "url",
+ "uuid",
  "zeroize",
 ]
 

@@ -76,15 +76,20 @@ protocol selection and delegates model construction to the existing native
 and account lifecycle are separate from request authorization; this launcher
 still selects one credential source explicitly. The host binds that source to
 one exact committed provider plugin revision, connection and local account
-label through a `ProviderFactory`. Each authorization constructs an independent
-`ProviderInstance` that explicitly selects a protocol for discovery or model
-creation. Revoking an instance denies future request authorization across its
+ID through a `ProviderFactory`. Each authorization constructs an independent
+`ProviderInstance` with its own grant ID. Clones share that grant. Account
+IDs may be persisted by a host; optional display labels are metadata only.
+One ACP launcher reuses its authorized instance across sessions, while model
+backends remain session-local. The current CLI generates an ephemeral account
+ID and supplies no label; it does not persist account metadata. An instance
+explicitly selects a protocol for discovery or model creation. Revoking an instance denies future request authorization across its
 clones but leaves other instances and the shared credential source unchanged.
 Already authorized requests may finish. Protocol adapters receive only a narrow
 request authority for relative routes within the connection, not raw secrets.
 New model and discovery construction rejects stale or foreign plugin revisions.
-The local label is not a remotely verified account identity and is not emitted
-by the CLI catalog command.
+Local account metadata is not a remotely verified account identity and is not
+emitted by the CLI catalog command. Routing and account pools are outside the
+provider abstraction.
 
 ### Model catalog observation
 
