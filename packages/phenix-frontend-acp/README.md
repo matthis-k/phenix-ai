@@ -10,8 +10,8 @@ completion.
 Run a deterministic local or additional-environment fixture using the launcher:
 
 ```sh
-phenix-agent acp-fake local
-phenix-agent acp-fake advanced
+phenix-agent run --frontend acp --profile local --provider fake --ephemeral
+phenix-agent run --frontend acp --profile advanced --provider fake --ephemeral
 ```
 
 These are stdio ACP agents, not interactive terminal commands. This first
@@ -25,7 +25,9 @@ launcher-owned private directory on Unix:
 
 ```sh
 mkdir -m 700 -p "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
-phenix-agent acp-openai local "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions" MODEL env:OPENAI_API_KEY
+phenix-agent run --frontend acp --profile local --provider openai \
+  --connection api --protocol chat-completions --model MODEL \
+  --credential env:OPENAI_API_KEY --session-root "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
 ```
 
 Each ACP session receives its own SQLite conversation under a newly created
@@ -34,7 +36,7 @@ used as a storage path. Provider selection via ACP is not enabled; local file to
 
 Persistent fixtures accept an optional private session root:
 ```sh
-phenix-agent acp-fake local /path/to/private/session-root
+phenix-agent run --frontend acp --profile local --provider fake --session-root /path/to/private/session-root
 ```
 
 With a private root the server advertises session/load and restores committed
@@ -44,24 +46,26 @@ must use a trusted root and the same profile/provider configuration. Replay
 reconstructs text chunks from the durable transcript, not the original packet
 timing. Replay tool IDs are deterministic within replay and have a separate
 namespace from live IDs. Interrupted attempts retain the last durable tool
-boundary. Inspect tool-bearing interruptions with `phenix-agent recovery list`
+boundary. Inspect tool-bearing interruptions with `phenix-agent recovery list --database PATH`
 and acknowledge the inspected revision before sending a new prompt.
 
 ACP and native turns share the launcher's [turn limits](../phenix-agent-cli/README.md#turn-limits).
 
 ### Host-granted local tools
 
-The terminal and ACP OpenAI launchers accept optional `alias=/absolute/file`
-arguments after the key environment variable. The read-text plugin is selected
+The terminal and ACP OpenAI launchers accept optional `--file alias=/absolute/file`
+options. The read-text plugin is selected
 only when grants are supplied; it receives pre-opened regular file handles
 and a 128 KiB read bound. The model sees aliases, not the configured paths.
 The launcher configuration and its filesystem paths must be trusted.
 
 ```sh
-phenix-agent acp-openai local /private/session-root MODEL env:OPENAI_API_KEY notes=/absolute/notes.txt
+phenix-agent run --frontend acp --profile local --provider openai \
+  --connection api --protocol chat-completions --model MODEL \
+  --credential env:OPENAI_API_KEY --session-root /private/session-root --file notes=/absolute/notes.txt
 ```
 
-The deterministic `acp-read-fixture notes=/absolute/notes.txt` entrypoint
+The deterministic `run --frontend acp --profile read-fixture --provider fake --ephemeral --file notes=/absolute/notes.txt` entrypoint
 exercises real file reads through ACP without using a network provider.
 This slice does not grant arbitrary directory traversal, writes or shell execution.
 
@@ -73,4 +77,4 @@ operation is not forcibly stopped, and subsequent work can wait for it.
 
 The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.
 
-OpenRouter uses `acp-openrouter` with the same launcher argument shape and an explicitly selected OpenRouter credential. See the native launcher README for protocol limits.
+OpenRouter uses `--provider openrouter` with the same launcher argument shape and an explicitly selected OpenRouter credential. See the native launcher README for protocol limits.
