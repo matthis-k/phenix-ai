@@ -115,8 +115,8 @@ pub fn ids() -> Vec<String> {
     ids
 }
 
-pub fn select(id: &str) -> Option<ProviderFactory> {
-    ProviderFactory::select(plugins(), &format!("provider.{id}"), id, "api").ok()
+pub fn select(id: &str, connection: &str) -> Option<ProviderFactory> {
+    ProviderFactory::select(plugins(), &format!("provider.{id}"), id, connection).ok()
 }
 
 #[cfg(test)]
@@ -129,9 +129,9 @@ mod tests {
         assert_eq!(ids.len(), plugins().snapshots().count());
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         for id in ids {
-            let selected = select(&id).unwrap();
+            let selected = select(&id, "api").unwrap();
             assert_eq!(selected.plugin_id(), format!("provider.{id}"));
         }
-        assert!(select("missing").is_none());
+        assert!(select("missing", "api").is_none());
     }
 }

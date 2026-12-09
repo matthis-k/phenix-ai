@@ -1,4 +1,5 @@
 //! Native launcher selects independent frontends and host composition.
+use clap::Parser;
 use phenix_agent::{
     AgentEvent,
     conversation::{Conversation, ConversationCodec},
@@ -29,8 +30,6 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
 };
-
-const USAGE: &str = "usage: phenix-agent fake <local|advanced> <database|:memory:>\n       phenix-agent <provider> local <database|:memory:> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-fake <local|advanced> [private-directory]\n       phenix-agent acp-<provider> local <private-directory> <model> <credential-source> [workspace=/absolute/root|workspace-write=/absolute/root] [alias=/absolute/file ...]\n       phenix-agent acp-read-fixture <alias=/absolute/file ...>\n       phenix-agent providers\n       phenix-agent models <provider> <credential-source>\n       phenix-agent verify <provider> <credential-source>\n       phenix-agent credential <save|clear> <file:/absolute/slot|keyring:slot>\n       phenix-agent recovery list <database>\n       phenix-agent recovery acknowledge <database> <attempt> <revision> <review-note>";
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
@@ -65,7 +64,7 @@ fn run_acp(
     let advanced = match profile {
         "local" => false,
         "advanced" => true,
-        _ => return Err(io::Error::other(USAGE).into()),
+        _ => return Err(io::Error::other("unknown fake composition profile").into()),
     };
     let _lock = root.map(lock_session_root).transpose()?;
     phenix_frontend_acp::serve(root.is_some(), move |action, id, _| {
@@ -410,6 +409,7 @@ fn authorize_provider(
 fn chat_host(
     instance: &ProviderInstance,
     conversation: &Conversation,
+    protocol: &str,
     model: &str,
     files: &LocalFiles,
     composition: Composition,
@@ -422,7 +422,7 @@ fn chat_host(
         instance
             .model(
                 providers::plugins(),
-                "chat-completions",
+                protocol,
                 model,
                 conversation.context(context.clone()),
                 codecs,
@@ -515,175 +515,160 @@ fn session_history(
 
 #[cfg(unix)]
 fn run_acp_chat(
-    endpoint: ProviderFactory,
+    instance: ProviderInstance,
     root: &Path,
+    protocol: &str,
     model: &str,
-    credential_source: &str,
     files: LocalFiles,
-    options: &options::RunOptions,
+    limits: TurnLimits,
+    provider_limits: Limits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
-    if model.trim().is_empty() {
-        return Err(io::Error::other("model must not be empty").into());
-    }
-    let instance = authorize_provider(&endpoint, credential_source)?;
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
         let host = chat_host(
             &instance,
             &conversation,
+            protocol,
             model,
             &files,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
-            options.provider,
+            provider_limits,
         )?;
-        Ok(phenix_frontend_acp::Session::new(
-            host,
-            conversation,
-            options.turn,
-        ))
+        Ok(phenix_frontend_acp::Session::new(host, conversation, limits))
     })
 }
 
 #[cfg(not(unix))]
 fn run_acp_chat(
-    _: ProviderFactory,
+    _: ProviderInstance,
     _: &Path,
     _: &str,
     _: &str,
     _: LocalFiles,
-    _: &options::RunOptions,
+    _: TurnLimits,
+    _: Limits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
 }
 
-fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
-    if let [command, rest @ ..] = args
-        && command == "recovery"
-    {
-        return recovery::run(rest);
+fn select_provider(
+    provider: &str,
+    connection: &str,
+) -> Result<ProviderFactory, Box<dyn Error + Send + Sync>> {
+    providers::select(provider, connection)
+        .ok_or_else(|| io::Error::other("unknown provider or connection").into())
+}
+
+fn require_protocol(factory: &ProviderFactory, protocol: &str) -> io::Result<()> {
+    if factory.protocol_ids().any(|id| id == protocol) {
+        Ok(())
+    } else {
+        Err(io::Error::other("unknown connection protocol"))
     }
-    if let [command, action, slot] = args
-        && command == "credential"
-    {
-        return credentials::manage(action, slot);
-    }
-    let (options, args) = options::parse(args)?;
-    if args == ["providers"] {
-        println!("{}", serde_json::to_string(&providers::ids())?);
-        return Ok(());
-    }
-    if let [command, provider, source] = args
-        && command == "verify"
-    {
-        let factory = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
-        let instance = authorize_provider(&factory, source)?;
-        match instance.verify_credentials(providers::plugins(), options.provider, || false)? {
-            CredentialVerification::Accepted => println!("accepted"),
-            CredentialVerification::Rejected => {
-                return Err(io::Error::other("provider rejected credential").into());
+}
+
+fn run(cli: options::Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
+    use options::{Command, CredentialCommand, ProviderCommand};
+    match cli.command {
+        Command::Run(args) => run_agent(args),
+        Command::Recovery { command } => recovery::run(command),
+        Command::Credential { command } => match command {
+            CredentialCommand::Save { source } => credentials::manage("save", &source),
+            CredentialCommand::Clear { source } => credentials::manage("clear", &source),
+        },
+        Command::Provider { command } => match command {
+            ProviderCommand::List => {
+                println!("{}", serde_json::to_string(&providers::ids())?);
+                Ok(())
             }
-            CredentialVerification::Unsupported => {
-                return Err(
-                    io::Error::other("provider has no credential verification method").into(),
+            ProviderCommand::Verify { selection, limits } => {
+                let limits = limits.limits()?;
+                let factory = select_provider(&selection.provider, &selection.connection)?;
+                let instance = authorize_provider(&factory, &selection.credential)?;
+                match instance.verify_credentials(providers::plugins(), limits, || false)? {
+                    CredentialVerification::Accepted => {
+                        println!("accepted");
+                        Ok(())
+                    }
+                    CredentialVerification::Rejected => {
+                        Err(io::Error::other("provider rejected credential").into())
+                    }
+                    CredentialVerification::Unsupported => Err(
+                        io::Error::other("provider has no credential verification method").into(),
+                    ),
+                }
+            }
+            ProviderCommand::Models {
+                selection,
+                protocol,
+                limits,
+            } => {
+                let limits = limits.limits()?;
+                let factory = select_provider(&selection.provider, &selection.connection)?;
+                require_protocol(&factory, &protocol)?;
+                let instance = authorize_provider(&factory, &selection.credential)?;
+                let catalog = instance.discover(providers::plugins(), &protocol, limits, || false)?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "plugin": catalog.plugin,
+                        "revision": catalog.revision,
+                        "provider": catalog.provider,
+                        "connection": catalog.connection,
+                        "protocol": catalog.protocol,
+                        "models": catalog.models,
+                    })
                 );
+                Ok(())
             }
-        }
-        return Ok(());
+        },
     }
-    if let [command, provider, source] = args
-        && command == "models"
-    {
-        let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
-        let bound = authorize_provider(&endpoint, source)?;
-        let catalog = bound
-            .discover(
-                providers::plugins(),
-                "chat-completions",
-                options.provider,
-                || false,
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        println!(
-            "{}",
-            serde_json::json!({
-                "plugin": catalog.plugin,
-                "revision": catalog.revision,
-                "provider": catalog.provider,
-                "connection": catalog.connection,
-                "protocol": catalog.protocol,
-                "models": catalog.models,
-            })
-        );
-        return Ok(());
-    }
-    let limits = options.turn;
-    if let [frontend, profile] = args
-        && frontend == "acp-fake"
-    {
-        return run_acp(profile, None, limits);
-    }
-    if let [frontend, profile, root] = args
-        && frontend == "acp-fake"
-    {
-        return run_acp(profile, Some(Path::new(root)), limits);
-    }
-    if let [frontend, rest @ ..] = args
-        && frontend == "acp-read-fixture"
-    {
-        return run_acp_read_fixture(LocalFiles::parse(rest)?, limits);
-    }
-    if let [
-        frontend,
-        profile,
-        root,
-        model,
-        credential_source,
-        grants @ ..,
-    ] = args
-        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(providers::select)
-        && profile == "local"
-    {
-        return run_acp_chat(
-            endpoint,
-            Path::new(root),
-            model,
-            credential_source,
-            LocalFiles::parse(grants)?,
-            &options,
-        );
-    }
-    let (backend, profile, path) = match args {
-        [backend, profile, path]
-            if backend == "fake" && matches!(profile.as_str(), "local" | "advanced") =>
-        {
-            (backend, profile, path)
-        }
-        [backend, profile, path, model, _, ..]
-            if providers::select(backend).is_some()
-                && profile == "local"
-                && !model.trim().is_empty() =>
-        {
-            (backend, profile, path)
-        }
-        _ => return Err(io::Error::other(USAGE).into()),
+}
+
+fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let limits = TurnLimits::from(&args.turn);
+    let provider_limits = args.provider_limits.limits()?;
+    let grants = args.grants.specs()?;
+    let terminal = match args.frontend.as_str() {
+        "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => true,
+        "acp" if args.database.is_none() && (args.session_root.is_some() || args.ephemeral) => false,
+        _ => return Err(io::Error::other("terminal requires --database; ACP requires --session-root or --ephemeral").into()),
     };
-    let conversation = history(path)?;
-    let composition = Composition {
-        extensions: vec![conversation.extension()],
-        ..Default::default()
-    };
-    let host = if backend == "fake" {
-        let advanced = profile == "advanced";
+
+    if args.provider == "fake" {
+        if args.connection.is_some()
+            || args.protocol.is_some()
+            || args.model.is_some()
+            || args.credential.is_some()
+            || !args.provider_limits.is_empty()
+        {
+            return Err(io::Error::other("fake provider does not accept remote provider options").into());
+        }
+        if args.profile == "read-fixture" && !terminal && args.ephemeral {
+            return run_acp_read_fixture(LocalFiles::parse(&grants)?, limits);
+        }
+        if !matches!(args.profile.as_str(), "local" | "advanced") || !grants.is_empty() {
+            return Err(io::Error::other("invalid fake composition or grant").into());
+        }
+        if !terminal {
+            return run_acp(
+                &args.profile,
+                args.session_root.as_deref().map(Path::new),
+                limits,
+            );
+        }
+        let conversation = history(args.database.as_deref().expect("validated database"))?;
+        let advanced = args.profile == "advanced";
         let additional = if advanced {
             BTreeMap::from([("reference".into(), fixture_tools())])
         } else {
             BTreeMap::new()
         };
-        harness::compose(
+        let host = harness::compose(
             |context| {
                 fake::tool_roundtrip(
                     conversation.context(context.clone()),
@@ -692,20 +677,71 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             },
             fixture_tools(),
             additional,
-            composition,
-        )?
-    } else {
-        let factory = providers::select(backend).ok_or_else(|| io::Error::other(USAGE))?;
-        let instance = authorize_provider(&factory, &args[4])?;
-        chat_host(
-            &instance,
-            &conversation,
-            &args[3],
-            &LocalFiles::parse(&args[5..])?,
-            composition,
-            options.provider,
-        )?
-    };
+            Composition {
+                extensions: vec![conversation.extension()],
+                ..Default::default()
+            },
+        )?;
+        return run_terminal(conversation, host, limits);
+    }
+
+    if args.profile != "local" || args.ephemeral {
+        return Err(io::Error::other("remote provider requires local composition and explicit storage").into());
+    }
+    let connection = args
+        .connection
+        .as_deref()
+        .ok_or_else(|| io::Error::other("remote provider requires --connection"))?;
+    let model = args
+        .model
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| io::Error::other("remote provider requires --model"))?;
+    let protocol = args
+        .protocol
+        .as_deref()
+        .ok_or_else(|| io::Error::other("remote provider requires --protocol"))?;
+    let credential = args
+        .credential
+        .as_deref()
+        .ok_or_else(|| io::Error::other("remote provider requires --credential"))?;
+    let factory = select_provider(&args.provider, connection)?;
+    require_protocol(&factory, protocol)?;
+    let instance = authorize_provider(&factory, credential)?;
+    let files = LocalFiles::parse(&grants)?;
+    if !terminal {
+        return run_acp_chat(
+            instance,
+            Path::new(args.session_root.as_deref().expect("validated session root")),
+            protocol,
+            model,
+            files,
+            limits,
+            provider_limits,
+        );
+    }
+
+    let conversation = history(args.database.as_deref().expect("validated database"))?;
+    let host = chat_host(
+        &instance,
+        &conversation,
+        protocol,
+        model,
+        &files,
+        Composition {
+            extensions: vec![conversation.extension()],
+            ..Default::default()
+        },
+        provider_limits,
+    )?;
+    run_terminal(conversation, host, limits)
+}
+
+fn run_terminal(
+    conversation: Conversation,
+    host: phenix_kernel::host::KernelHost,
+    limits: TurnLimits,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let generation = host
         .active()
         .ok_or_else(|| io::Error::other("no published agent generation"))?;
@@ -758,12 +794,7 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--help"] {
-        println!("{USAGE}\n\n{}", options::HELP);
-        return std::process::ExitCode::SUCCESS;
-    }
-    match run(&args) {
+    match run(options::Cli::parse()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
