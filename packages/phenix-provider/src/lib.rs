@@ -569,7 +569,10 @@ impl ProviderFactory {
 
     /// Protocols declared by this exact selected connection.
     pub fn protocol_ids(&self) -> impl Iterator<Item = &str> + '_ {
-        self.connection.protocols.iter().map(|protocol| protocol.id.as_str())
+        self.connection
+            .protocols
+            .iter()
+            .map(|protocol| protocol.id.as_str())
     }
 
     pub fn plugin_id(&self) -> &str {

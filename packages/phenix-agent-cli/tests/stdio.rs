@@ -8,8 +8,15 @@ fn executable_runs_both_profiles_over_stdio() {
     for profile in ["local", "advanced"] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
             .args([
-                "run", "--frontend", "terminal", "--profile", profile,
-                "--provider", "fake", "--database", ":memory:",
+                "run",
+                "--frontend",
+                "terminal",
+                "--profile",
+                profile,
+                "--provider",
+                "fake",
+                "--database",
+                ":memory:",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -26,9 +33,23 @@ fn executable_runs_both_profiles_over_stdio() {
 fn invalid_profile_fails_before_opening_storage() {
     let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
         .args([
-            "run", "--frontend", "terminal", "--profile", "advanced",
-            "--provider", "openai", "--database", ":memory:", "--model", "model",
-            "--connection", "api", "--protocol", "chat-completions", "--credential", "env:KEY",
+            "run",
+            "--frontend",
+            "terminal",
+            "--profile",
+            "advanced",
+            "--provider",
+            "openai",
+            "--database",
+            ":memory:",
+            "--model",
+            "model",
+            "--connection",
+            "api",
+            "--protocol",
+            "chat-completions",
+            "--credential",
+            "env:KEY",
         ])
         .output()
         .unwrap();
@@ -40,8 +61,16 @@ fn invalid_profile_fails_before_opening_storage() {
 fn launcher_turn_limits_reach_the_native_session() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
         .args([
-            "run", "--frontend", "terminal", "--profile", "local",
-            "--provider", "fake", "--database", ":memory:", "--max-tool-calls=0",
+            "run",
+            "--frontend",
+            "terminal",
+            "--profile",
+            "local",
+            "--provider",
+            "fake",
+            "--database",
+            ":memory:",
+            "--max-tool-calls=0",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -59,8 +88,15 @@ fn launcher_turn_limits_reach_the_native_session() {
 fn default_launcher_accepts_more_than_128_durable_turns() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
         .args([
-            "run", "--frontend", "terminal", "--profile", "local",
-            "--provider", "fake", "--database", ":memory:",
+            "run",
+            "--frontend",
+            "terminal",
+            "--profile",
+            "local",
+            "--provider",
+            "fake",
+            "--database",
+            ":memory:",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -89,10 +125,23 @@ fn rejects_missing_remote_selection_before_creating_database() {
     assert!(!path.exists());
     let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
         .args([
-            "run", "--frontend", "terminal", "--profile", "local",
-            "--provider", "openai", "--database", path.to_str().unwrap(),
-            "--connection", "api", "--protocol", "not-a-protocol",
-            "--model", "model", "--credential", "env:PHENIX_TEST_KEY",
+            "run",
+            "--frontend",
+            "terminal",
+            "--profile",
+            "local",
+            "--provider",
+            "openai",
+            "--database",
+            path.to_str().unwrap(),
+            "--connection",
+            "api",
+            "--protocol",
+            "not-a-protocol",
+            "--model",
+            "model",
+            "--credential",
+            "env:PHENIX_TEST_KEY",
         ])
         .output()
         .unwrap();
@@ -104,13 +153,25 @@ fn rejects_missing_remote_selection_before_creating_database() {
 #[test]
 fn generated_help_and_provider_inventory_are_available() {
     let binary = env!("CARGO_BIN_EXE_phenix-agent");
-    let help = Command::new(binary).args(["run", "--help"]).output().unwrap();
+    let help = Command::new(binary)
+        .args(["run", "--help"])
+        .output()
+        .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    for option in ["--frontend", "--provider", "--connection", "--protocol", "--credential"] {
+    for option in [
+        "--frontend",
+        "--provider",
+        "--connection",
+        "--protocol",
+        "--credential",
+    ] {
         assert!(help.contains(option), "{option}");
     }
-    let list = Command::new(binary).args(["provider", "list"]).output().unwrap();
+    let list = Command::new(binary)
+        .args(["provider", "list"])
+        .output()
+        .unwrap();
     assert!(list.status.success());
     let ids: Vec<String> = serde_json::from_slice(&list.stdout).unwrap();
     assert!(ids.iter().any(|id| id == "ovhcloud-anonymous"));

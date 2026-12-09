@@ -15,8 +15,14 @@ struct Client {
 impl Client {
     fn new(profile: &str) -> Self {
         Self::with_args(&[
-            "run", "--frontend", "acp", "--profile", profile,
-            "--provider", "fake", "--ephemeral",
+            "run",
+            "--frontend",
+            "acp",
+            "--profile",
+            profile,
+            "--provider",
+            "fake",
+            "--ephemeral",
         ])
     }
 
@@ -123,8 +129,15 @@ fn persistent_session_load_replays_after_process_restart() {
         .create(&root)
         .unwrap();
     let args = [
-        "run", "--frontend", "acp", "--profile", "local",
-        "--provider", "fake", "--session-root", root.to_str().unwrap(),
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "local",
+        "--provider",
+        "fake",
+        "--session-root",
+        root.to_str().unwrap(),
     ];
     let initialize = |client: &mut Client| {
         let (init, _) = client.request(
@@ -186,8 +199,16 @@ fn acp_read_fixture_uses_real_granted_file_and_denies_missing_alias() {
     std::fs::write(&path, "actual file contents").unwrap();
     let grant = format!("notes={}", path.display());
     let mut client = Client::with_args(&[
-        "run", "--frontend", "acp", "--profile", "read-fixture",
-        "--provider", "fake", "--ephemeral", "--file", &grant,
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "read-fixture",
+        "--provider",
+        "fake",
+        "--ephemeral",
+        "--file",
+        &grant,
     ]);
     let (init, _) = client.request(
         1,
@@ -222,8 +243,15 @@ fn acp_read_fixture_uses_real_granted_file_and_denies_missing_alias() {
 #[test]
 fn launcher_turn_limits_reach_ordinary_acp_sessions() {
     let mut client = Client::with_args(&[
-        "run", "--frontend", "acp", "--profile", "local",
-        "--provider", "fake", "--ephemeral", "--max-tool-calls=0",
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "local",
+        "--provider",
+        "fake",
+        "--ephemeral",
+        "--max-tool-calls=0",
     ]);
     let (init, _) = client.request(
         1,

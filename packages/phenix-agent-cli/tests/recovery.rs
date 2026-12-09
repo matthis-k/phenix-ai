@@ -87,8 +87,16 @@ fn recovery_cli_inspects_and_conditionally_acknowledges_without_replaying() {
         .unwrap();
     let stale = Command::new(binary)
         .args([
-            "recovery", "acknowledge", "--database", database,
-            "--attempt", "0", "--revision", "00", "--note", "reviewed",
+            "recovery",
+            "acknowledge",
+            "--database",
+            database,
+            "--attempt",
+            "0",
+            "--revision",
+            "00",
+            "--note",
+            "reviewed",
         ])
         .output()
         .unwrap();

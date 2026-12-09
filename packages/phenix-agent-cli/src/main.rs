@@ -538,7 +538,11 @@ fn run_acp_chat(
             },
             provider_limits,
         )?;
-        Ok(phenix_frontend_acp::Session::new(host, conversation, limits))
+        Ok(phenix_frontend_acp::Session::new(
+            host,
+            conversation,
+            limits,
+        ))
     })
 }
 
@@ -597,9 +601,10 @@ fn run(cli: options::Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
                     CredentialVerification::Rejected => {
                         Err(io::Error::other("provider rejected credential").into())
                     }
-                    CredentialVerification::Unsupported => Err(
-                        io::Error::other("provider has no credential verification method").into(),
-                    ),
+                    CredentialVerification::Unsupported => Err(io::Error::other(
+                        "provider has no credential verification method",
+                    )
+                    .into()),
                 }
             }
             ProviderCommand::Models {
@@ -611,7 +616,8 @@ fn run(cli: options::Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
                 let factory = select_provider(&selection.provider, &selection.connection)?;
                 require_protocol(&factory, &protocol)?;
                 let instance = authorize_provider(&factory, &selection.credential)?;
-                let catalog = instance.discover(providers::plugins(), &protocol, limits, || false)?;
+                let catalog =
+                    instance.discover(providers::plugins(), &protocol, limits, || false)?;
                 println!(
                     "{}",
                     serde_json::json!({
@@ -634,9 +640,18 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     let provider_limits = args.provider_limits.limits()?;
     let grants = args.grants.specs()?;
     let terminal = match args.frontend.as_str() {
-        "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => true,
-        "acp" if args.database.is_none() && (args.session_root.is_some() || args.ephemeral) => false,
-        _ => return Err(io::Error::other("terminal requires --database; ACP requires --session-root or --ephemeral").into()),
+        "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => {
+            true
+        }
+        "acp" if args.database.is_none() && (args.session_root.is_some() || args.ephemeral) => {
+            false
+        }
+        _ => {
+            return Err(io::Error::other(
+                "terminal requires --database; ACP requires --session-root or --ephemeral",
+            )
+            .into());
+        }
     };
 
     if args.provider == "fake" {
@@ -646,7 +661,9 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             || args.credential.is_some()
             || !args.provider_limits.is_empty()
         {
-            return Err(io::Error::other("fake provider does not accept remote provider options").into());
+            return Err(
+                io::Error::other("fake provider does not accept remote provider options").into(),
+            );
         }
         if args.profile == "read-fixture" && !terminal && args.ephemeral {
             return run_acp_read_fixture(LocalFiles::parse(&grants)?, limits);
@@ -686,7 +703,10 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     }
 
     if args.profile != "local" || args.ephemeral {
-        return Err(io::Error::other("remote provider requires local composition and explicit storage").into());
+        return Err(io::Error::other(
+            "remote provider requires local composition and explicit storage",
+        )
+        .into());
     }
     let connection = args
         .connection
@@ -712,7 +732,11 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     if !terminal {
         return run_acp_chat(
             instance,
-            Path::new(args.session_root.as_deref().expect("validated session root")),
+            Path::new(
+                args.session_root
+                    .as_deref()
+                    .expect("validated session root"),
+            ),
             protocol,
             model,
             files,

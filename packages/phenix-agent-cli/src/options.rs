@@ -5,7 +5,11 @@ use phenix_provider::Limits;
 use std::{io, time::Duration};
 
 #[derive(Parser)]
-#[command(name = "phenix-agent", version, about = "Compose and run a Phenix AI agent")]
+#[command(
+    name = "phenix-agent",
+    version,
+    about = "Compose and run a Phenix AI agent"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
