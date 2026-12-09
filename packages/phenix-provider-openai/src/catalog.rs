@@ -1,41 +1,40 @@
 //! Provider-owned model catalog observation. A listing is not proof of
 //! inference entitlement, quota, or compatibility with the native Model.
-use super::{ChatEndpoint, Limits, fail};
+use super::{Limits, fail};
+use phenix_provider::{DiscoveryContext, ModelDiscovery, RequestAuthentication};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use zeroize::Zeroizing;
 
-/// Reported model IDs scoped to the exact selected provider. The caller must
-/// not advertise these as executable offers without protocol/capability checks.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ModelCatalog {
-    pub provider: String,
-    pub models: Vec<String>,
+/// Catalog format shared by compatible providers. Its route can differ from
+/// the inference route; credentials and provider identity are not embedded.
+pub struct OpenAiCatalog {
+    route: &'static str,
 }
 
-/// Query the catalog declared by a trusted provider, using only the explicitly
-/// supplied credential source. No credential lookup, fallback, or model
-/// selection occurs. The response is committed only after complete validation.
-pub fn discover_models(
-    endpoint: ChatEndpoint,
-    credentials: &dyn SecretSource,
-    limits: Limits,
-    cancelled: impl Fn() -> bool,
-) -> Result<ModelCatalog, Failure> {
-    let url = endpoint
-        .catalog
-        .ok_or_else(|| fail("provider has no declared model catalog"))?;
-    let models = fetch_models(url, credentials, limits, cancelled)?;
-    Ok(ModelCatalog {
-        provider: endpoint.provider_id().into(),
-        models,
-    })
+impl OpenAiCatalog {
+    pub fn new(route: &'static str) -> Self {
+        Self { route }
+    }
+}
+
+impl ModelDiscovery for OpenAiCatalog {
+    fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure> {
+        let url = context.endpoint.route(self.route)?;
+        fetch_models(
+            &url,
+            context.auth,
+            context.credential,
+            context.limits,
+            context.cancelled,
+        )
+    }
 }
 
 fn fetch_models(
     url: &str,
+    auth: &dyn RequestAuthentication,
     credentials: &dyn SecretSource,
     limits: Limits,
     cancelled: impl Fn() -> bool,
@@ -43,16 +42,13 @@ fn fetch_models(
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
-    let key = credentials.load().map_err(|error| fail(error.to_string()))?;
-    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(fail("invalid model catalog credential"));
-    }
-    let authorization = Zeroizing::new(format!("Authorization: Bearer {}", key.as_str()));
+    let authorization = auth.authorize(url, credentials)?;
+    let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
     let body = phenix_provider_sse::get_json(
         phenix_provider_sse::Request {
             endpoint: url,
             body: b"",
-            headers: &[authorization.as_str()],
+            headers: &headers,
             timeout: limits.timeout,
             response_bytes: limits.response_bytes,
         },
@@ -87,6 +83,8 @@ fn parse(body: &[u8]) -> Result<Vec<String>, Failure> {
 mod tests {
     use super::*;
     use phenix_credentials::MemorySecret;
+    use phenix_provider::ApiKey;
+    use zeroize::Zeroizing;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -170,6 +168,7 @@ mod tests {
             let credential = MemorySecret::new(Zeroizing::new("fixture-key".into()));
             let result = fetch_models(
                 &url,
+                &ApiKey::bearer(),
                 &credential,
                 Limits {
                     timeout: Some(Duration::from_secs(5)),
@@ -191,12 +190,17 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_and_missing_catalog_fail_before_network() {
+    fn cancellation_fails_before_network() {
         let credential = MemorySecret::new(Zeroizing::new("fixture-key".into()));
-        let custom = ChatEndpoint::new("custom", "https://example.invalid/chat").unwrap();
-        assert!(discover_models(custom, &credential, Limits::default(), || false).is_err());
         assert!(
-            discover_models(ChatEndpoint::OPENAI, &credential, Limits::default(), || true).is_err()
+            fetch_models(
+                "https://example.invalid/models",
+                &ApiKey::bearer(),
+                &credential,
+                Limits::default(),
+                || true,
+            )
+            .is_err()
         );
     }
 }

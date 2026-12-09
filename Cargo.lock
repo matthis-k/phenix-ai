@@ -1392,6 +1392,7 @@ dependencies = [
  "phenix-frontend-acp",
  "phenix-graph",
  "phenix-kernel",
+ "phenix-provider",
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-storage",
@@ -1462,6 +1463,18 @@ name = "phenix-plugin"
 version = "0.1.0"
 
 [[package]]
+name = "phenix-provider"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-credentials",
+ "phenix-graph",
+ "phenix-provider-json",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "phenix-provider-json"
 version = "0.1.0"
 dependencies = [
@@ -1478,6 +1491,7 @@ dependencies = [
  "phenix-agent",
  "phenix-credentials",
  "phenix-graph",
+ "phenix-provider",
  "phenix-provider-json",
  "phenix-provider-sse",
  "serde_json",

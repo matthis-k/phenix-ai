@@ -7,6 +7,7 @@ use phenix_agent::{
     tools::Tool,
 };
 use phenix_credentials::{MemorySecret, SecretStore};
+use phenix_provider::ApiKey;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -174,6 +175,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     context.clone(),
                     move || Backend {
                         endpoint: endpoint.clone(),
+                        auth: Arc::new(ApiKey::bearer()),
                         credentials: credentials.clone(),
                         limits: Limits {
                             timeout: Some(Duration::from_secs(5)),
@@ -255,6 +257,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                 context.clone(),
                 move || Backend {
                     endpoint: endpoint.clone(),
+                    auth: Arc::new(ApiKey::bearer()),
                     credentials: credentials.clone(),
                     limits: Limits {
                         timeout: Some(Duration::from_secs(30)),

@@ -14,6 +14,7 @@ phenix-credentials-secret-service = { path = "../phenix-credentials-secret-servi
 phenix-frontend-acp = { path = "../phenix-frontend-acp" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
+phenix-provider = { path = "../phenix-provider" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
 phenix-storage = { path = "../phenix-storage" }

@@ -1,5 +1,5 @@
 use phenix_agent::frontend::TurnLimits;
-use phenix_provider_openai::Limits;
+use phenix_provider::Limits;
 use std::{collections::BTreeSet, io, str::FromStr, time::Duration};
 
 pub const HELP: &str = "Optional limits before the command (all disabled by default):

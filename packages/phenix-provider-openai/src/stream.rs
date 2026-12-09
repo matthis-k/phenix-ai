@@ -25,7 +25,7 @@ type Item = Result<ModelOutput, Failure>;
 
 pub(crate) fn start(
     endpoint: String,
-    key: Arc<Zeroizing<String>>,
+    headers: Vec<Zeroizing<String>>,
     body: Vec<u8>,
     limits: Limits,
     exchange: Arc<Exchange>,
@@ -43,7 +43,7 @@ pub(crate) fn start(
             }
             let result = run(
                 &endpoint,
-                &key,
+                &headers,
                 &body,
                 limits,
                 sender.clone(),
@@ -304,7 +304,7 @@ fn append_fragment(target: &mut String, fragment: &Value) -> Result<(), Failure>
 
 fn run(
     endpoint: &str,
-    key: &str,
+    authorization: &[Zeroizing<String>],
     body: &[u8],
     limits: Limits,
     sender: SyncSender<Item>,
@@ -312,12 +312,12 @@ fn run(
     activation: Option<Cancellation>,
 ) -> Result<Completed, Failure> {
     let mut decoder = Decoder::new(1024 * 1024);
-    let authorization = Zeroizing::new(format!("Authorization: Bearer {key}"));
+    let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
     post(
         Request {
             endpoint,
             body,
-            headers: &[authorization.as_str()],
+            headers: &headers,
             timeout: limits.timeout,
             response_bytes: limits.response_bytes,
         },
@@ -428,7 +428,7 @@ mod tests {
         });
         let mut stream = start(
             format!("http://{address}/v1/chat/completions"),
-            Arc::new(Zeroizing::new("fixture-key".into())),
+            vec![Zeroizing::new("Authorization: Bearer fixture-key".into())],
             b"{}".to_vec(),
             Limits {
                 timeout: Some(Duration::from_secs(5)),

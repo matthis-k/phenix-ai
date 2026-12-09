@@ -11,10 +11,11 @@ use phenix_agent::{
 };
 mod credentials;
 mod options;
+mod providers;
 mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider_json::Codecs;
-use phenix_provider_openai::{ChatEndpoint, Limits};
+use phenix_provider::{Limits, SelectedProvider};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -387,7 +388,7 @@ fn run_acp_read_fixture(
 }
 
 fn chat_host(
-    endpoint: ChatEndpoint,
+    endpoint: SelectedProvider,
     conversation: &Conversation,
     model: &str,
     credential_source: &str,
@@ -400,9 +401,8 @@ fn chat_host(
     let codecs = files.codecs()?;
     harness::try_compose(
         |context| {
-            phenix_provider_openai::chat_provider(
-                endpoint,
-                model.to_owned(),
+            endpoint.model(
+                model,
                 conversation.context(context.clone()),
                 credentials,
                 codecs,
@@ -489,7 +489,7 @@ fn session_history(
 
 #[cfg(unix)]
 fn run_acp_chat(
-    endpoint: ChatEndpoint,
+    endpoint: SelectedProvider,
     root: &Path,
     model: &str,
     credential_source: &str,
@@ -504,7 +504,7 @@ fn run_acp_chat(
     phenix_frontend_acp::serve(true, move |action, id, _| {
         let conversation = session_history(root, action, id)?;
         let host = chat_host(
-            endpoint,
+            endpoint.clone(),
             &conversation,
             model,
             credential_source,
@@ -525,7 +525,7 @@ fn run_acp_chat(
 
 #[cfg(not(unix))]
 fn run_acp_chat(
-    _: ChatEndpoint,
+    _: SelectedProvider,
     _: &Path,
     _: &str,
     _: &str,
@@ -533,19 +533,6 @@ fn run_acp_chat(
     _: &options::RunOptions,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private ACP session storage is not supported on this platform").into())
-}
-
-// The launcher's explicit host policy maps a name to a trusted declaration.
-// The provider adapter itself does not need to know these CLI names.
-fn chat_endpoint(name: &str) -> Option<ChatEndpoint> {
-    [
-        ChatEndpoint::OPENAI,
-        ChatEndpoint::OPENROUTER,
-        ChatEndpoint::OPENCODE_ZEN,
-        ChatEndpoint::OPENCODE_GO,
-    ]
-    .into_iter()
-    .find(|endpoint| endpoint.provider_id() == name)
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -563,10 +550,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     if let [command, provider, source] = args
         && command == "models"
     {
-        let endpoint = chat_endpoint(provider).ok_or_else(|| io::Error::other(USAGE))?;
+        let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
         let credentials = credentials::source(source)?;
-        let catalog = phenix_provider_openai::discover_models(
-            endpoint,
+        let catalog = endpoint.discover(
             credentials.as_ref(),
             options.provider,
             || false,
@@ -574,7 +560,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         .map_err(|error| io::Error::other(error.to_string()))?;
         println!(
             "{}",
-            serde_json::json!({"provider": catalog.provider, "models": catalog.models})
+            serde_json::json!({
+                "provider": catalog.provider,
+                "connection": catalog.connection,
+                "protocol": catalog.protocol,
+                "models": catalog.models,
+            })
         );
         return Ok(());
     }
@@ -602,7 +593,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         credential_source,
         grants @ ..,
     ] = args
-        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(chat_endpoint)
+        && let Some(endpoint) = frontend.strip_prefix("acp-").and_then(providers::select)
         && profile == "local"
     {
         return run_acp_chat(
@@ -621,7 +612,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
             (backend, profile, path)
         }
         [backend, profile, path, model, _, ..]
-            if chat_endpoint(backend).is_some()
+            if providers::select(backend).is_some()
                 && profile == "local"
                 && !model.trim().is_empty() =>
         {
@@ -654,7 +645,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         )?
     } else {
         chat_host(
-            chat_endpoint(backend).ok_or_else(|| io::Error::other(USAGE))?,
+            providers::select(backend).ok_or_else(|| io::Error::other(USAGE))?,
             &conversation,
             &args[3],
             &args[4],

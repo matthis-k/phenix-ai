@@ -1,0 +1,12 @@
+[package]
+name = "phenix-provider"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+phenix-agent = { path = "../phenix-agent" }
+phenix-credentials = { path = "../phenix-credentials" }
+phenix-graph = { path = "../phenix-graphs" }
+phenix-provider-json = { path = "../phenix-provider-json" }
+url = "2"
+zeroize = "1"

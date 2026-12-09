@@ -130,6 +130,7 @@
         || name == "phenix-agent-cli"
         || lib.hasPrefix "phenix-frontend-" name
         || lib.hasPrefix "phenix-credentials" name
+        || name == "phenix-provider"
         || lib.hasPrefix "phenix-provider-" name
       ) allPackages;
       docSource = lib.fileset.toSource {

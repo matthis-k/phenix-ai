@@ -66,6 +66,16 @@ command-line arguments. Remove a stored key with
 `phenix-agent credential clear <source>`. Neither command accepts env sources.
 No fallback, automatic login or OAuth provider flow is implied.
 
+### Provider authoring
+
+Provider declarations live in `src/providers.rs`. A compatible provider is
+composed from a trusted endpoint, an explicit request authentication method and
+a protocol adapter. The shared `phenix-provider` crate validates connection and
+protocol selection and delegates model construction to the existing native
+`Model` contribution. Discovery is independently replaceable. Provider login
+and account lifecycle are separate from request authorization; this launcher
+still selects one credential source explicitly.
+
 ### Model catalog observation
 
 Use the selected provider and credential source to request its reported model IDs:
@@ -77,7 +87,7 @@ phenix-agent models opencode-go env:OPENCODE_GO_API_KEY
 phenix-agent models opencode-zen env:OPENCODE_API_KEY
 ```
 
-The command returns JSON with the provider identity and sorted model IDs. The
+The command returns JSON with the provider, connection, protocol and sorted model IDs. The
 catalog endpoint is fixed by the provider declaration, not derived from user or
 model input. Optional `--provider-timeout-seconds` and `--provider-response-bytes`
 apply to this request. A catalog response is an observation, not proof of
