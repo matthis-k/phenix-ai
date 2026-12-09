@@ -529,9 +529,11 @@ impl ProviderFactory {
         credential: Arc<dyn SecretSource>,
     ) -> Result<ProviderInstance, Failure> {
         self.require_current(plugins)?;
-        if account.label.as_ref().is_some_and(|label| {
-            label.trim().is_empty() || label.chars().any(char::is_control)
-        }) {
+        if account
+            .label
+            .as_ref()
+            .is_some_and(|label| label.trim().is_empty() || label.chars().any(char::is_control))
+        {
             return Err(fail("invalid account display label"));
         }
         Ok(ProviderInstance {
