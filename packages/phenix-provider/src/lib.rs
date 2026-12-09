@@ -44,7 +44,9 @@ impl Endpoint {
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err(fail("provider endpoint must be HTTPS without user information"));
+            return Err(fail(
+                "provider endpoint must be HTTPS without user information",
+            ));
         }
         Ok(Self(url))
     }
@@ -242,7 +244,9 @@ impl ProviderDefinition {
         let mut ids = BTreeSet::new();
         if !valid_id(id)
             || connections.is_empty()
-            || connections.iter().any(|connection| !ids.insert(&connection.id))
+            || connections
+                .iter()
+                .any(|connection| !ids.insert(&connection.id))
         {
             return Err(fail("invalid or duplicate provider connection"));
         }
@@ -444,7 +448,11 @@ mod tests {
                 "api",
                 Endpoint::new("https://example.org/v1").unwrap(),
                 ApiKey::bearer(),
-                vec![ProtocolDefinition::new(Fixture).unwrap().with_discovery(Catalog)],
+                vec![
+                    ProtocolDefinition::new(Fixture)
+                        .unwrap()
+                        .with_discovery(Catalog),
+                ],
             )
             .unwrap()
         };

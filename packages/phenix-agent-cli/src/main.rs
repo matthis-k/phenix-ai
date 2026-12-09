@@ -14,8 +14,8 @@ mod options;
 mod providers;
 mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
-use phenix_provider_json::Codecs;
 use phenix_provider::{Limits, SelectedProvider};
+use phenix_provider_json::Codecs;
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -401,14 +401,15 @@ fn chat_host(
     let codecs = files.codecs()?;
     harness::try_compose(
         |context| {
-            endpoint.model(
-                model,
-                conversation.context(context.clone()),
-                credentials,
-                codecs,
-                provider_limits,
-            )
-            .map_err(|error| io::Error::other(error.to_string()).into())
+            endpoint
+                .model(
+                    model,
+                    conversation.context(context.clone()),
+                    credentials,
+                    codecs,
+                    provider_limits,
+                )
+                .map_err(|error| io::Error::other(error.to_string()).into())
         },
         environment,
         BTreeMap::new(),
@@ -552,12 +553,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
         let credentials = credentials::source(source)?;
-        let catalog = endpoint.discover(
-            credentials.as_ref(),
-            options.provider,
-            || false,
-        )
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        let catalog = endpoint
+            .discover(credentials.as_ref(), options.provider, || false)
+            .map_err(|error| io::Error::other(error.to_string()))?;
         println!(
             "{}",
             serde_json::json!({

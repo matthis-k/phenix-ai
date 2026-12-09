@@ -4,10 +4,7 @@
 
 use phenix_agent::{
     ModelInput,
-    model::{
-        Model, ModelBackend, ModelProfile, ModelStream,
-        context::ModelContext,
-    },
+    model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
 };
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
@@ -124,7 +121,9 @@ impl ModelBackend for Backend {
         }
         let turn = self.turn.as_ref().expect("active turn");
         let body = request(&profile.model, turn, self.limits)?;
-        let headers = self.auth.authorize(&self.endpoint, self.credentials.as_ref())?;
+        let headers = self
+            .auth
+            .authorize(&self.endpoint, self.credentials.as_ref())?;
         stream::start(
             self.endpoint.clone(),
             headers,

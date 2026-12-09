@@ -1,9 +1,9 @@
 //! Provider-owned model catalog observation. A listing is not proof of
 //! inference entitlement, quota, or compatibility with the native Model.
 use super::{Limits, fail};
-use phenix_provider::{DiscoveryContext, ModelDiscovery, RequestAuthentication};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
+use phenix_provider::{DiscoveryContext, ModelDiscovery, RequestAuthentication};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -84,13 +84,13 @@ mod tests {
     use super::*;
     use phenix_credentials::MemorySecret;
     use phenix_provider::ApiKey;
-    use zeroize::Zeroizing;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
         thread,
         time::Duration,
     };
+    use zeroize::Zeroizing;
 
     #[test]
     fn catalog_is_deterministic_and_rejects_malformed_entries() {
@@ -179,10 +179,7 @@ mod tests {
             );
             server.join().unwrap();
             if succeeds {
-                assert_eq!(
-                    result.unwrap(),
-                    vec!["fixture".to_owned()]
-                );
+                assert_eq!(result.unwrap(), vec!["fixture".to_owned()]);
             } else {
                 assert!(result.is_err());
             }
