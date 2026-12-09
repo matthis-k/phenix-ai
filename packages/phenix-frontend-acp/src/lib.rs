@@ -108,6 +108,7 @@ pub struct Session {
     host: KernelHost,
     history: Conversation,
     turn_number: u64,
+    echo_live_user: bool,
     limits: TurnLimits,
 }
 
@@ -117,6 +118,7 @@ impl Session {
             host,
             history,
             turn_number: 0,
+            echo_live_user: false,
             limits,
         }
     }
@@ -134,11 +136,7 @@ impl Session {
             .map_err(|_| internal("history load failed"))?;
         for (index, record) in records.into_iter().enumerate() {
             let mut projection = Projection::new(session.to_owned(), index as u64 + 1);
-            notify(
-                projection.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
-                    ContentBlock::Text(TextContent::new(record.prompt)),
-                ))),
-            )?;
+            notify(projection.user_message(record.prompt))?;
             let mut cursor = 0;
             for exchange in record.tools {
                 let position = exchange.position as usize;
@@ -207,6 +205,7 @@ impl Session {
             .bind_ingress(INPUT, InputKey::<PromptText>::new(INPUT))
             .map_err(|_| internal("ACP contribution unavailable"))?;
         let text = input.0.clone();
+        let mut user_update = self.echo_live_user.then(|| input.0.clone());
         // Register before admission/polling; Graph latches wakes that race
         // with Waiting. The frontend owns only waiting and cancellation.
         let mut wake = generation
@@ -220,6 +219,9 @@ impl Session {
             if cancelled() {
                 turn.cancel().map_err(|_| internal("cancel failed"))?;
                 return Ok(PromptResponse::new(StopReason::Cancelled));
+            }
+            if let Some(text) = user_update.take() {
+                notify(projection.user_message(text))?;
             }
             match turn.poll().map_err(|error| {
                 match TurnLimitExceeded::from_error(error.as_ref()) {
@@ -290,6 +292,12 @@ impl Projection {
 
     fn notification(&self, update: SessionUpdate) -> SessionNotification {
         SessionNotification::new(self.session.clone(), update)
+    }
+
+    fn user_message(&self, text: String) -> SessionNotification {
+        self.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
+            ContentBlock::Text(TextContent::new(text)),
+        )))
     }
 
     fn event(&mut self, event: AgentEvent) -> acp::Result<Option<SessionNotification>> {

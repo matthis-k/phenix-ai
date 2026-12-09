@@ -51,6 +51,16 @@ and acknowledge the inspected revision before sending a new prompt.
 
 ACP and native turns share the launcher's [turn limits](../phenix-agent-cli/README.md#turn-limits).
 
+### Live user-message projection
+
+The optional ACP capability `io.github.matthis-k.phenix-ai/liveUserMessage`
+is negotiated through initialize client/agent capability metadata. When both
+peers accept it, the host emits one user-message chunk after live turn
+admission, before assistant or tool notifications. Ordinary clients receive
+no live user echo. Durable replay always emits committed user messages.
+The choice is fixed by the first successful initialization; no credential
+or tool authority is implied.
+
 ### Host-granted local tools
 
 The terminal and ACP OpenAI launchers accept optional `--file alias=/absolute/file`
