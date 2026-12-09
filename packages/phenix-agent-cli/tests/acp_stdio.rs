@@ -109,7 +109,11 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
             assert_eq!(finished["status"], "completed");
             assert_ne!(previous.as_ref(), Some(&started["toolCallId"]));
             previous = Some(started["toolCallId"].clone());
-            assert!(updates.iter().all(|update| update["sessionUpdate"] != "user_message_chunk"));
+            assert!(
+                updates
+                    .iter()
+                    .all(|update| update["sessionUpdate"] != "user_message_chunk")
+            );
             let output = updates
                 .iter()
                 .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
@@ -292,7 +296,10 @@ fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
         "initialize",
         json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {(CAPABILITY): true}}}),
     );
-    assert_eq!(init["result"]["agentCapabilities"]["_meta"][CAPABILITY], true);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["_meta"][CAPABILITY],
+        true
+    );
     let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
     let session = new["result"]["sessionId"].as_str().unwrap();
     let (response, notices) = client.request(
