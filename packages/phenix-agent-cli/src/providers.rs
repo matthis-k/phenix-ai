@@ -61,13 +61,7 @@ pub fn plugins() -> &'static PluginSet {
 }
 
 pub fn select(id: &str) -> Option<ProviderFactory> {
-    ProviderFactory::select(
-        plugins(),
-        &format!("provider.{id}"),
-        id,
-        "api",
-    )
-    .ok()
+    ProviderFactory::select(plugins(), &format!("provider.{id}"), id, "api").ok()
 }
 
 #[cfg(test)]

@@ -545,11 +545,7 @@ impl ProviderInstance {
         self.authority.active.store(false, Ordering::Release);
     }
 
-    fn protocol(
-        &self,
-        plugins: &PluginSet,
-        id: &str,
-    ) -> Result<&ProtocolDefinition, Failure> {
+    fn protocol(&self, plugins: &PluginSet, id: &str) -> Result<&ProtocolDefinition, Failure> {
         self.factory.require_current(plugins)?;
         require_active(&self.authority.active)?;
         self.factory
@@ -581,6 +577,7 @@ impl ProviderInstance {
                 limits,
             })
             .map_err(|error| error.with_lease(self.factory.lease.clone()))?;
+        require_active(&self.authority.active)?;
         Ok(BoundModel {
             model,
             _lease: self.factory.lease.clone(),
@@ -648,6 +645,18 @@ mod tests {
     impl ModelProtocol for Fixture {
         fn id(&self) -> &str {
             "fixture"
+        }
+
+        fn model(&self, _: ModelBuild) -> Result<Model, Failure> {
+            Err(fail("fixture does not perform inference"))
+        }
+    }
+
+    struct Alternate;
+
+    impl ModelProtocol for Alternate {
+        fn id(&self) -> &str {
+            "alternate"
         }
 
         fn model(&self, _: ModelBuild) -> Result<Model, Failure> {
@@ -770,9 +779,7 @@ mod tests {
         let (mut plugins, key) = loaded(declaration());
         let selected = select(&plugins);
         let secret = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
-        let bound = selected
-            .authorize(&plugins, "local", secret.clone())
-            .unwrap();
+        let bound = selected.authorize(&plugins, "local", secret.clone()).unwrap();
         let (foreign, _) = loaded(declaration());
         assert!(
             selected
@@ -785,17 +792,20 @@ mod tests {
                 .authorize(&plugins, "local", secret.clone())
                 .is_err()
         );
-        assert!(
-            bound
-                .model(
-                    &plugins,
-                    "fixture",
-                    "model",
-                    phenix_agent::model::context::ModelContext::default(),
-                    Codecs::new(),
-                    Limits::default(),
-                )
-                .is_err()
+        let failure = bound
+            .model(
+                &plugins,
+                "fixture",
+                "model",
+                phenix_agent::model::context::ModelContext::default(),
+                Codecs::new(),
+                Limits::default(),
+            )
+            .err()
+            .expect("stale revision must fail before invoking model protocol");
+        assert_eq!(
+            failure.summary(),
+            "provider selection is stale or belongs to another host"
         );
         assert!(
             select(&plugins)
@@ -834,6 +844,9 @@ mod tests {
                     ProtocolDefinition::new(Fixture)
                         .unwrap()
                         .with_discovery(Catalog),
+                    ProtocolDefinition::new(Alternate)
+                        .unwrap()
+                        .with_discovery(Catalog),
                 ],
             )
             .unwrap()
@@ -870,6 +883,12 @@ mod tests {
         assert_eq!(catalog.protocol, "fixture");
         assert_eq!(catalog.account, "personal");
         assert_eq!(catalog.models, vec!["observed".to_owned()]);
+        let alternate = bound
+            .discover(&plugins, "alternate", Limits::default(), || false)
+            .unwrap();
+        assert_eq!(alternate.protocol, "alternate");
+        assert_eq!(alternate.account, catalog.account);
+        assert_eq!(alternate.models, catalog.models);
         assert!(
             bound
                 .discover(&plugins, "fixture", Limits::default(), || true)

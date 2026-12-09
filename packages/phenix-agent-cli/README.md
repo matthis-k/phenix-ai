@@ -104,7 +104,10 @@ model input. Optional `--provider-timeout-seconds` and `--provider-response-byte
 apply to this request. A catalog response is an observation, not proof of
 inference entitlement, available quota, protocol compatibility or an authenticated
 ACP connection. Some providers offer public catalogs. No model is implicitly
-selected and no session or credentials are changed.
+selected and no session or credentials are changed. The manually selected
+Chat Completions model has no asserted model-specific capabilities: the
+adapter's support for streaming, tools and usage does not establish that the
+remote model supports these features.
 
 ### OpenRouter
 

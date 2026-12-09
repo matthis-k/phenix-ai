@@ -70,11 +70,9 @@ impl ModelProtocol for ChatCompletions {
         }
         Ok(Model::new(
             format!("{provider}-model"),
-            ModelProfile::new(provider, model)
-                .capability("text")
-                .capability("streaming")
-                .capability("tools")
-                .capability("usage"),
+            // Adapter capabilities do not prove capabilities of the selected
+            // remote model. Advertise only capabilities backed by model evidence.
+            ModelProfile::new(provider, model),
             context,
             move || Backend {
                 endpoint: target.url().into(),

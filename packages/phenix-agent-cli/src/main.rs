@@ -405,8 +405,7 @@ fn chat_host(
             providers::plugins(),
             credential_source,
             credentials::source(credential_source)?,
-        )
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        )?;
     let environment = files.environment()?;
     let codecs = files.codecs()?;
     let models = harness::Models::new().try_with_provider(owner.clone(), |context| {
@@ -419,7 +418,7 @@ fn chat_host(
                 codecs,
                 provider_limits,
             )
-            .map_err(|error| io::Error::other(error.to_string()).into())
+            .map_err(Into::into)
     });
     harness::compose_selected(
         models,
