@@ -1,9 +1,8 @@
 //! Provider-owned model catalog observation. A listing is not proof of
 //! inference entitlement, quota, or compatibility with the native Model.
 use super::{Limits, fail};
-use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
-use phenix_provider::{DiscoveryContext, ModelDiscovery, RequestAuthentication};
+use phenix_provider::{Authorization, DiscoveryContext, ModelDiscovery};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -21,11 +20,10 @@ impl OpenAiCatalog {
 
 impl ModelDiscovery for OpenAiCatalog {
     fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure> {
-        let url = context.endpoint.route(self.route)?;
+        let target = context.authority.target(self.route)?;
         fetch_models(
-            &url,
-            context.auth,
-            context.credential,
+            target.url(),
+            || target.authorize(),
             context.limits,
             context.cancelled,
         )
@@ -34,15 +32,14 @@ impl ModelDiscovery for OpenAiCatalog {
 
 fn fetch_models(
     url: &str,
-    auth: &dyn RequestAuthentication,
-    credentials: &dyn SecretSource,
+    authorize: impl FnOnce() -> Result<Authorization, Failure>,
     limits: Limits,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<String>, Failure> {
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
-    let authorization = auth.authorize(url, credentials)?;
+    let authorization = authorize()?.into_headers();
     let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
     let body = phenix_provider_sse::get_json(
         phenix_provider_sse::Request {
@@ -82,8 +79,7 @@ fn parse(body: &[u8]) -> Result<Vec<String>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phenix_credentials::MemorySecret;
-    use phenix_provider::ApiKey;
+    use phenix_credentials::{MemorySecret, SecretSource};
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -91,6 +87,14 @@ mod tests {
         time::Duration,
     };
     use zeroize::Zeroizing;
+
+    fn fixture_authorization(credential: &dyn SecretSource) -> Result<Authorization, Failure> {
+        let key = credential.load().map_err(|error| fail(error.to_string()))?;
+        Authorization::header(
+            "authorization",
+            Zeroizing::new(format!("Bearer {}", key.as_str())),
+        )
+    }
 
     #[test]
     fn catalog_is_deterministic_and_rejects_malformed_entries() {
@@ -168,8 +172,7 @@ mod tests {
             let credential = MemorySecret::new(Zeroizing::new("fixture-key".into()));
             let result = fetch_models(
                 &url,
-                &ApiKey::bearer(),
-                &credential,
+                || fixture_authorization(&credential),
                 Limits {
                     timeout: Some(Duration::from_secs(5)),
                     response_bytes: Some(budget),
@@ -192,8 +195,7 @@ mod tests {
         assert!(
             fetch_models(
                 "https://example.invalid/models",
-                &ApiKey::bearer(),
-                &credential,
+                || fixture_authorization(&credential),
                 Limits::default(),
                 || true,
             )

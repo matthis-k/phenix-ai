@@ -74,7 +74,12 @@ a protocol adapter. The shared `phenix-provider` crate validates connection and
 protocol selection and delegates model construction to the existing native
 `Model` contribution. Discovery is independently replaceable. Provider login
 and account lifecycle are separate from request authorization; this launcher
-still selects one credential source explicitly.
+still selects one credential source explicitly. The host binds that source to
+one selected provider, connection, protocol and local account label before
+model or discovery construction. Protocol adapters receive only a narrow
+request authority for relative routes within the connection, not raw secrets.
+The local label is not a remotely verified account identity and is not emitted
+by the CLI catalog command.
 
 ### Model catalog observation
 

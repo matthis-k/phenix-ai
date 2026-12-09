@@ -396,16 +396,17 @@ fn chat_host(
     composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
-    let credentials = credentials::source(credential_source)?;
+    let bound = endpoint
+        .bind_account(credential_source, credentials::source(credential_source)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
     let environment = files.environment()?;
     let codecs = files.codecs()?;
     harness::try_compose(
         |context| {
-            endpoint
+            bound
                 .model(
                     model,
                     conversation.context(context.clone()),
-                    credentials,
                     codecs,
                     provider_limits,
                 )
@@ -552,9 +553,11 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
         && command == "models"
     {
         let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
-        let credentials = credentials::source(source)?;
-        let catalog = endpoint
-            .discover(credentials.as_ref(), options.provider, || false)
+        let bound = endpoint
+            .bind_account(source, credentials::source(source)?)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let catalog = bound
+            .discover(options.provider, || false)
             .map_err(|error| io::Error::other(error.to_string()))?;
         println!(
             "{}",

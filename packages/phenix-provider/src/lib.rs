@@ -52,6 +52,10 @@ impl Endpoint {
     }
 
     pub fn route(&self, relative: &str) -> Result<String, Failure> {
+        Ok(self.resolve(relative)?.into())
+    }
+
+    fn resolve(&self, relative: &str) -> Result<Url, Failure> {
         if relative.is_empty()
             || relative.split('/').any(|segment| {
                 segment.is_empty()
@@ -70,7 +74,7 @@ impl Endpoint {
         if url.origin() != self.0.origin() || !url.path().starts_with(self.0.path()) {
             return Err(fail("provider route escaped endpoint"));
         }
-        Ok(url.into())
+        Ok(url)
     }
 }
 
@@ -89,9 +93,9 @@ pub struct Limits {
 pub trait RequestAuthentication: Send + Sync {
     fn authorize(
         &self,
-        target: &str,
+        target: &Url,
         credential: &dyn SecretSource,
-    ) -> Result<Vec<Zeroizing<String>>, Failure>;
+    ) -> Result<Authorization, Failure>;
 }
 
 enum KeyHeader {
@@ -118,20 +122,110 @@ impl ApiKey {
 impl RequestAuthentication for ApiKey {
     fn authorize(
         &self,
-        _target: &str,
+        _target: &Url,
         credential: &dyn SecretSource,
-    ) -> Result<Vec<Zeroizing<String>>, Failure> {
+    ) -> Result<Authorization, Failure> {
         let key = credential
             .load()
             .map_err(|error| Failure::application_message(error.to_string()))?;
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(fail("invalid provider credential"));
         }
-        let header = match &self.0 {
-            KeyHeader::Bearer => format!("Authorization: Bearer {}", key.as_str()),
-            KeyHeader::Named(name) => format!("{name}: {}", key.as_str()),
-        };
-        Ok(vec![Zeroizing::new(header)])
+        match &self.0 {
+            KeyHeader::Bearer => Authorization::header(
+                "authorization",
+                Zeroizing::new(format!("Bearer {}", key.as_str())),
+            ),
+            KeyHeader::Named(name) => Authorization::header(name, key),
+        }
+    }
+}
+
+/// Validated, non-debuggable request authorization. Routing and framing
+/// headers are not credential material. No raw header injection.
+pub struct Authorization {
+    names: BTreeSet<String>,
+    headers: Vec<Zeroizing<String>>,
+}
+
+impl Authorization {
+    pub fn header(name: &str, value: Zeroizing<String>) -> Result<Self, Failure> {
+        Self {
+            names: BTreeSet::new(),
+            headers: Vec::new(),
+        }
+        .with_header(name, value)
+    }
+
+    pub fn with_header(
+        mut self,
+        name: &str,
+        value: Zeroizing<String>,
+    ) -> Result<Self, Failure> {
+        let lower = name.to_ascii_lowercase();
+        if lower.is_empty()
+            || !lower
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || matches!(
+                lower.as_str(),
+                "host" | "content-length" | "content-type" | "transfer-encoding"
+                    | "connection" | "upgrade" | "expect" | "te" | "trailer"
+                    | "accept" | "accept-encoding" | "cookie" | "set-cookie"
+            )
+            || lower.starts_with("proxy-")
+            || value.is_empty()
+            || !value.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            || !self.names.insert(lower.clone())
+        {
+            return Err(fail("invalid or duplicate authorization header"));
+        }
+        self.headers
+            .push(Zeroizing::new(format!("{lower}: {}", value.as_str())));
+        Ok(self)
+    }
+
+    pub fn into_headers(self) -> Vec<Zeroizing<String>> {
+        self.headers
+    }
+}
+
+/// A request destination resolved within the bound connection. Only the
+/// selected account can create this object; callers cannot replace its URL
+/// or credential source. Trusted in-process code is not a security sandbox.
+#[derive(Clone)]
+pub struct RequestTarget {
+    url: Url,
+    auth: Arc<dyn RequestAuthentication>,
+    credential: Arc<dyn SecretSource>,
+}
+
+impl RequestTarget {
+    pub fn url(&self) -> &str {
+        self.url.as_str()
+    }
+
+    pub fn authorize(&self) -> Result<Authorization, Failure> {
+        self.auth.authorize(&self.url, self.credential.as_ref())
+    }
+}
+
+/// Narrow authority for a single host-selected account and endpoint.
+/// Protocol and discovery code never receive the raw SecretSource.
+#[derive(Clone)]
+pub struct RequestAuthority {
+    endpoint: Endpoint,
+    auth: Arc<dyn RequestAuthentication>,
+    credential: Arc<dyn SecretSource>,
+}
+
+impl RequestAuthority {
+    pub fn target(&self, relative: &str) -> Result<RequestTarget, Failure> {
+        Ok(RequestTarget {
+            url: self.endpoint.resolve(relative)?,
+            auth: self.auth.clone(),
+            credential: self.credential.clone(),
+        })
     }
 }
 
@@ -140,9 +234,7 @@ impl RequestAuthentication for ApiKey {
 pub struct ModelBuild {
     pub provider: String,
     pub model: String,
-    pub endpoint: Endpoint,
-    pub auth: Arc<dyn RequestAuthentication>,
-    pub credential: Arc<dyn SecretSource>,
+    pub authority: RequestAuthority,
     pub context: ContextSource,
     pub codecs: Codecs,
     pub limits: Limits,
@@ -158,9 +250,7 @@ pub trait ModelProtocol: Send + Sync {
 }
 
 pub struct DiscoveryContext<'a> {
-    pub endpoint: &'a Endpoint,
-    pub auth: &'a dyn RequestAuthentication,
-    pub credential: &'a dyn SecretSource,
+    pub authority: &'a RequestAuthority,
     pub limits: Limits,
     pub cancelled: &'a dyn Fn() -> bool,
 }
@@ -174,6 +264,8 @@ pub struct ModelCatalog {
     pub provider: String,
     pub connection: String,
     pub protocol: String,
+    /// Local account label, not a provider-verified remote identity.
+    pub account: String,
     pub models: Vec<String>,
 }
 
@@ -300,8 +392,7 @@ impl ProviderDefinition {
     }
 }
 
-/// Host-selected description. It has no credentials until the host supplies a
-/// source to an explicit model or discovery operation.
+/// Host-selected description without credential authority.
 #[derive(Clone)]
 pub struct SelectedProvider {
     provider: String,
@@ -312,20 +403,50 @@ pub struct SelectedProvider {
 }
 
 impl SelectedProvider {
+    /// Explicit host grant. The label identifies a local account slot, not a
+    /// verified remote identity. No credentials are loaded during binding.
+    pub fn bind_account(
+        &self,
+        account: &str,
+        credential: Arc<dyn SecretSource>,
+    ) -> Result<AccountBinding, Failure> {
+        if account.trim().is_empty() || account.chars().any(char::is_control) {
+            return Err(fail("invalid local account identity"));
+        }
+        Ok(AccountBinding {
+            selection: self.clone(),
+            account: account.into(),
+            authority: RequestAuthority {
+                endpoint: self.endpoint.clone(),
+                auth: self.auth.clone(),
+                credential,
+            },
+        })
+    }
+}
+
+/// Opaque host-bound account. It cannot be reused with a different provider,
+/// connection, protocol or credential without an explicit new host grant.
+/// This is a local authority binding, not proof of remote authentication.
+#[derive(Clone)]
+pub struct AccountBinding {
+    selection: SelectedProvider,
+    account: String,
+    authority: RequestAuthority,
+}
+
+impl AccountBinding {
     pub fn model(
         &self,
         model: &str,
         context: impl Into<ContextSource>,
-        credential: Arc<dyn SecretSource>,
         codecs: Codecs,
         limits: Limits,
     ) -> Result<Model, Failure> {
-        self.protocol.protocol.model(ModelBuild {
-            provider: self.provider.clone(),
+        self.selection.protocol.protocol.model(ModelBuild {
+            provider: self.selection.provider.clone(),
             model: model.into(),
-            endpoint: self.endpoint.clone(),
-            auth: self.auth.clone(),
-            credential,
+            authority: self.authority.clone(),
             context: context.into(),
             codecs,
             limits,
@@ -334,11 +455,11 @@ impl SelectedProvider {
 
     pub fn discover(
         &self,
-        credential: &dyn SecretSource,
         limits: Limits,
         cancelled: impl Fn() -> bool,
     ) -> Result<ModelCatalog, Failure> {
         let discovery = self
+            .selection
             .protocol
             .discovery
             .as_ref()
@@ -347,9 +468,7 @@ impl SelectedProvider {
             return Err(fail("model catalog request cancelled"));
         }
         let models = discovery.discover(DiscoveryContext {
-            endpoint: &self.endpoint,
-            auth: self.auth.as_ref(),
-            credential,
+            authority: &self.authority,
             limits,
             cancelled: &cancelled,
         })?;
@@ -357,9 +476,10 @@ impl SelectedProvider {
             return Err(fail("model catalog request cancelled"));
         }
         Ok(ModelCatalog {
-            provider: self.provider.clone(),
-            connection: self.connection.clone(),
-            protocol: self.protocol.id.clone(),
+            provider: self.selection.provider.clone(),
+            connection: self.selection.connection.clone(),
+            protocol: self.selection.protocol.id.clone(),
+            account: self.account.clone(),
             models,
         })
     }
@@ -386,11 +506,11 @@ mod tests {
 
     impl ModelDiscovery for Catalog {
         fn discover(&self, context: DiscoveryContext<'_>) -> Result<Vec<String>, Failure> {
-            let route = context.endpoint.route("models")?;
-            assert_eq!(route, "https://example.org/v1/models");
+            let target = context.authority.target("models")?;
+            assert_eq!(target.url(), "https://example.org/v1/models");
             assert_eq!(
-                context.auth.authorize(&route, context.credential)?[0].as_str(),
-                "Authorization: Bearer fixture"
+                target.authorize()?.into_headers()[0].as_str(),
+                "authorization: Bearer fixture"
             );
             Ok(vec!["observed".into()])
         }
@@ -425,20 +545,69 @@ mod tests {
     fn explicit_credentials_rotate_and_invalid_headers_are_rejected() {
         let key = MemorySecret::new(Zeroizing::new("first".into()));
         let auth = ApiKey::header("X-API-Key").unwrap();
+        let target = Url::parse("https://example.org").unwrap();
         assert_eq!(
-            auth.authorize("https://example.org", &key).unwrap()[0].as_str(),
+            auth.authorize(&target, &key).unwrap().into_headers()[0].as_str(),
             "x-api-key: first"
         );
         key.save(Zeroizing::new("second".into())).unwrap();
         assert_eq!(
-            auth.authorize("https://example.org", &key).unwrap()[0].as_str(),
+            auth.authorize(&target, &key).unwrap().into_headers()[0].as_str(),
             "x-api-key: second"
         );
         assert!(ApiKey::header("Host").is_err());
         key.save(Zeroizing::new("x\r\ny".into())).unwrap();
-        assert!(auth.authorize("https://example.org", &key).is_err());
+        assert!(auth.authorize(&target, &key).is_err());
         key.clear().unwrap();
-        assert!(auth.authorize("https://example.org", &key).is_err());
+        assert!(auth.authorize(&target, &key).is_err());
+    }
+
+    #[test]
+    fn bound_targets_deny_route_escape_before_secret_access() {
+        let provider = ProviderDefinition::single(
+            "custom",
+            Endpoint::new("https://example.org/v1").unwrap(),
+            ApiKey::bearer(),
+            Fixture,
+        )
+        .unwrap();
+        let selected = provider.select("api", "fixture").unwrap();
+        let first = Arc::new(MemorySecret::new(Zeroizing::new("first".into())));
+        let second = Arc::new(MemorySecret::new(Zeroizing::new("second".into())));
+        let a = selected.bind_account("a", first.clone()).unwrap();
+        let b = selected.bind_account("b", second).unwrap();
+        for route in ["../other", "//evil.org", "https://evil.org"] {
+            assert!(a.authority.target(route).is_err());
+        }
+        let a_target = a.authority.target("models").unwrap();
+        let b_target = b.authority.target("models").unwrap();
+        assert_eq!(
+            a_target.authorize().unwrap().into_headers()[0].as_str(),
+            "authorization: Bearer first"
+        );
+        assert_eq!(
+            b_target.authorize().unwrap().into_headers()[0].as_str(),
+            "authorization: Bearer second"
+        );
+        first.clear().unwrap();
+        assert!(a_target.authorize().is_err());
+        assert!(b_target.authorize().is_ok());
+    }
+
+    #[test]
+    fn authorization_rejects_routing_and_header_injection() {
+        for name in ["Host", "Content-Length", "Proxy-Authorization", "bad:name"] {
+            assert!(Authorization::header(name, Zeroizing::new("value".into())).is_err());
+        }
+        assert!(
+            Authorization::header("x-key", Zeroizing::new("a\r\nb".into())).is_err()
+        );
+        let authorization = Authorization::header("x-key", Zeroizing::new("a".into())).unwrap();
+        assert!(
+            authorization
+                .with_header("X-Key", Zeroizing::new("b".into()))
+                .is_err()
+        );
     }
 
     #[test]
@@ -461,18 +630,15 @@ mod tests {
         assert!(provider.select("missing", "fixture").is_err());
         assert!(provider.select("api", "missing").is_err());
         let selected = provider.select("api", "fixture").unwrap();
-        let credential = MemorySecret::new(Zeroizing::new("fixture".into()));
-        let catalog = selected
-            .discover(&credential, Limits::default(), || false)
-            .unwrap();
+        let credential = Arc::new(MemorySecret::new(Zeroizing::new("fixture".into())));
+        assert!(selected.bind_account("", credential.clone()).is_err());
+        let bound = selected.bind_account("personal", credential).unwrap();
+        let catalog = bound.discover(Limits::default(), || false).unwrap();
         assert_eq!(catalog.provider, "custom");
         assert_eq!(catalog.connection, "api");
         assert_eq!(catalog.protocol, "fixture");
+        assert_eq!(catalog.account, "personal");
         assert_eq!(catalog.models, vec!["observed".to_owned()]);
-        assert!(
-            selected
-                .discover(&credential, Limits::default(), || true)
-                .is_err()
-        );
+        assert!(bound.discover(Limits::default(), || true).is_err());
     }
 }

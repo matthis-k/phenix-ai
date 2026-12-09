@@ -6,9 +6,8 @@ use phenix_agent::{
     ModelInput,
     model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
 };
-use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
-use phenix_provider::{Limits, ModelBuild, ModelDiscovery, ModelProtocol, RequestAuthentication};
+use phenix_provider::{Authorization, Limits, ModelBuild, ModelDiscovery, ModelProtocol};
 use phenix_provider_json::Codecs;
 use serde_json::json;
 use std::sync::Arc;
@@ -55,14 +54,12 @@ impl ModelProtocol for ChatCompletions {
         let ModelBuild {
             provider,
             model,
-            endpoint,
-            auth,
-            credential,
+            authority,
             context,
             codecs,
             limits,
         } = build;
-        let endpoint = endpoint.route(self.route)?;
+        let target = authority.target(self.route)?;
         if model.trim().is_empty()
             || limits.request_bytes == Some(0)
             || limits.response_bytes == Some(0)
@@ -80,9 +77,11 @@ impl ModelProtocol for ChatCompletions {
                 .capability("usage"),
             context,
             move || Backend {
-                endpoint: endpoint.clone(),
-                auth: auth.clone(),
-                credentials: credential.clone(),
+                endpoint: target.url().into(),
+                authorize: {
+                    let target = target.clone();
+                    Arc::new(move || target.authorize())
+                },
                 limits,
                 codecs: codecs.clone(),
                 turn: None,
@@ -91,10 +90,11 @@ impl ModelProtocol for ChatCompletions {
     }
 }
 
+type Authorize = Arc<dyn Fn() -> Result<Authorization, Failure> + Send + Sync>;
+
 struct Backend {
     endpoint: String,
-    auth: Arc<dyn RequestAuthentication>,
-    credentials: Arc<dyn SecretSource>,
+    authorize: Authorize,
     limits: Limits,
     codecs: Codecs,
     turn: Option<tools::Turn>,
@@ -121,9 +121,7 @@ impl ModelBackend for Backend {
         }
         let turn = self.turn.as_ref().expect("active turn");
         let body = request(&profile.model, turn, self.limits)?;
-        let headers = self
-            .auth
-            .authorize(&self.endpoint, self.credentials.as_ref())?;
+        let headers = (self.authorize)()?.into_headers();
         stream::start(
             self.endpoint.clone(),
             headers,
