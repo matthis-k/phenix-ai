@@ -1,7 +1,7 @@
 //! Host-selected provider declarations. Protocol implementation and
 //! credentials are independent; no provider-specific branch runs in the graph.
 use phenix_plugin::{PluginCatalog, PluginSet};
-use phenix_provider::{ApiKey, Endpoint, ProviderDefinition, SelectedProvider};
+use phenix_provider::{ApiKey, Endpoint, ProviderDefinition, ProviderFactory};
 use phenix_provider_openai::ChatCompletions;
 use std::sync::OnceLock;
 
@@ -52,19 +52,20 @@ pub fn plugins() -> &'static PluginSet {
             .collect();
         let mut plugins = catalog.instance();
         for (key, provider) in registered {
-            plugins.load(&key, provider).expect("trusted provider plugin");
+            plugins
+                .load(&key, provider)
+                .expect("trusted provider plugin");
         }
         plugins
     })
 }
 
-pub fn select(id: &str) -> Option<SelectedProvider> {
-    SelectedProvider::select(
+pub fn select(id: &str) -> Option<ProviderFactory> {
+    ProviderFactory::select(
         plugins(),
         &format!("provider.{id}"),
         id,
         "api",
-        "chat-completions",
     )
     .ok()
 }

@@ -17,7 +17,7 @@ mod options;
 mod providers;
 mod recovery;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
-use phenix_provider::{Limits, SelectedProvider};
+use phenix_provider::{Limits, ProviderFactory};
 use phenix_provider_json::Codecs;
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
@@ -391,7 +391,7 @@ fn run_acp_read_fixture(
 }
 
 fn chat_host(
-    endpoint: SelectedProvider,
+    endpoint: ProviderFactory,
     conversation: &Conversation,
     model: &str,
     credential_source: &str,
@@ -401,7 +401,7 @@ fn chat_host(
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let owner = endpoint.plugin_id().to_owned();
     let bound = endpoint
-        .bind_account(
+        .authorize(
             providers::plugins(),
             credential_source,
             credentials::source(credential_source)?,
@@ -413,6 +413,7 @@ fn chat_host(
         bound
             .model(
                 providers::plugins(),
+                "chat-completions",
                 model,
                 conversation.context(context.clone()),
                 codecs,
@@ -505,7 +506,7 @@ fn session_history(
 
 #[cfg(unix)]
 fn run_acp_chat(
-    endpoint: SelectedProvider,
+    endpoint: ProviderFactory,
     root: &Path,
     model: &str,
     credential_source: &str,
@@ -541,7 +542,7 @@ fn run_acp_chat(
 
 #[cfg(not(unix))]
 fn run_acp_chat(
-    _: SelectedProvider,
+    _: ProviderFactory,
     _: &Path,
     _: &str,
     _: &str,
@@ -568,10 +569,15 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         let endpoint = providers::select(provider).ok_or_else(|| io::Error::other(USAGE))?;
         let bound = endpoint
-            .bind_account(providers::plugins(), source, credentials::source(source)?)
+            .authorize(providers::plugins(), source, credentials::source(source)?)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let catalog = bound
-            .discover(providers::plugins(), options.provider, || false)
+            .discover(
+                providers::plugins(),
+                "chat-completions",
+                options.provider,
+                || false,
+            )
             .map_err(|error| io::Error::other(error.to_string()))?;
         println!(
             "{}",
