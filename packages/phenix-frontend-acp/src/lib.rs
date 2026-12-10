@@ -25,6 +25,7 @@ use agent_client_protocol as acp;
 mod tests;
 mod management;
 mod transport;
+pub use agent_client_protocol::{Error as ManagementError, Result as ManagementResult};
 pub use management::{AccountSelector, Management};
 pub use transport::{SessionAction, serve, serve_with_management};
 

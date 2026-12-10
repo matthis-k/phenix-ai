@@ -496,6 +496,12 @@ impl AccountId {
     pub fn as_uuid(self) -> Uuid {
         self.0
     }
+
+    pub fn parse(id: &str) -> Result<Self, Failure> {
+        Uuid::parse_str(id)
+            .map(Self)
+            .map_err(|_| fail("invalid account identity"))
+    }
 }
 
 /// Optional UI metadata. Names do not participate in credential binding.

@@ -31,7 +31,7 @@ pub fn source(spec: &str) -> Result<Arc<dyn SecretSource>, LaunchError> {
     Ok(slot)
 }
 
-fn store(spec: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
+pub(super) fn store(spec: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
     let (kind, name) = split(spec)?;
     match kind {
         #[cfg(unix)]

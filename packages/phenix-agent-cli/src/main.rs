@@ -14,6 +14,7 @@ use phenix_agent::{
     tools::Tool,
 };
 mod credentials;
+mod management;
 mod options;
 mod providers;
 mod recovery;
@@ -670,6 +671,36 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     let limits = TurnLimits::from(&args.turn);
     let provider_limits = args.provider_limits.limits()?;
     let grants = args.grants.specs()?;
+    if args.profile == "managed" {
+        if args.frontend != "acp"
+            || args.provider.is_some()
+            || args.connection.is_some()
+            || args.protocol.is_some()
+            || args.model.is_some()
+            || args.credential.is_some()
+            || args.database.is_some()
+            || args.session_root.is_some()
+            || args.ephemeral
+            || !grants.is_empty()
+        {
+            return Err(io::Error::other("managed ACP accepts account grants, not a preselected model or session storage").into());
+        }
+        let backend = args.credential_store.as_deref().ok_or_else(|| {
+            io::Error::other("managed ACP requires --credential-store")
+        })?;
+        let mut management = management::Host::new(backend, &args.grant_account, provider_limits)?;
+        // Until session/account binding is available, this host exposes only
+        // management. Never manufacture a session or fall back to a fixture.
+        return phenix_frontend_acp::serve_with_management(
+            false,
+            |_, _, _| Err(io::Error::other("no selected model session").into()),
+            Some(&mut management),
+        );
+    }
+    if args.credential_store.is_some() || !args.grant_account.is_empty() {
+        return Err(io::Error::other("account grants require managed ACP").into());
+    }
+    let provider = args.provider.as_deref().ok_or_else(|| io::Error::other("run requires --provider"))?;
     let terminal = match args.frontend.as_str() {
         "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => {
             true
@@ -685,7 +716,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         }
     };
 
-    if args.provider == "fake" {
+    if provider == "fake" {
         if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
@@ -756,7 +787,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         .credential
         .as_deref()
         .ok_or_else(|| io::Error::other("remote provider requires --credential"))?;
-    let factory = select_provider(&args.provider, connection)?;
+    let factory = select_provider(provider, connection)?;
     require_protocol(&factory, protocol)?;
     let instance = authorize_provider(&factory, credential)?;
     let files = LocalFiles::parse(&grants)?;

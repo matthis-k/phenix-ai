@@ -44,9 +44,15 @@ pub struct RunArgs {
     /// Host composition profile.
     #[arg(long)]
     pub profile: String,
-    /// Provider identity; fake selects the deterministic fixture.
+    /// Provider identity; omitted for managed ACP before model selection.
     #[arg(long)]
-    pub provider: String,
+    pub provider: Option<String>,
+    /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].
+    #[arg(long)]
+    pub grant_account: Vec<String>,
+    /// Explicit managed credential backend (keyring).
+    #[arg(long)]
+    pub credential_store: Option<String>,
     /// Exact provider connection, required for remote providers.
     #[arg(long)]
     pub connection: Option<String>,
@@ -292,7 +298,7 @@ mod tests {
         let Command::Run(args) = cli.command else {
             panic!("expected run");
         };
-        assert_eq!(args.provider, "custom-provider");
+        assert_eq!(args.provider.as_deref(), Some("custom-provider"));
         assert_eq!(args.protocol.as_deref(), Some("custom-protocol"));
         let turn = TurnLimits::from(&args.turn);
         assert_eq!(turn.max_tool_calls, Some(0));
