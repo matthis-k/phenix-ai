@@ -194,7 +194,9 @@ mod tests {
                 match headers.first().map(|header| header.as_str()) {
                     Some("authorization: Bearer accepted") => Ok(CredentialVerification::Accepted),
                     Some("authorization: Bearer rejected") => Ok(CredentialVerification::Rejected),
-                    _ => Err(Failure::application_message("fixture verification unavailable")),
+                    _ => Err(Failure::application_message(
+                        "fixture verification unavailable",
+                    )),
                 }
             }
         }

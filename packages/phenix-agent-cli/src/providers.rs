@@ -176,7 +176,10 @@ mod tests {
             connection("openai")["supports_credential_verification"],
             false
         );
-        assert_eq!(connection("ovhcloud-anonymous")["requires_credential"], false);
+        assert_eq!(
+            connection("ovhcloud-anonymous")["requires_credential"],
+            false
+        );
         assert!(connection("openrouter").get("authenticated").is_none());
     }
 

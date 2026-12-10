@@ -459,7 +459,9 @@ impl ProviderDefinition {
 
     /// Declared connection identities, independent of account state.
     pub fn connection_ids(&self) -> impl Iterator<Item = &str> + '_ {
-        self.connections.iter().map(|connection| connection.id.as_str())
+        self.connections
+            .iter()
+            .map(|connection| connection.id.as_str())
     }
 }
 
