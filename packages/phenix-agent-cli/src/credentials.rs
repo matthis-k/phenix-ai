@@ -2,9 +2,7 @@
 //! not receive a writable credential store or choose fallback sources.
 use phenix_credentials::{EnvironmentSecret, MemorySecret, SecretSource, SecretStore};
 use phenix_plugin::PluginSet;
-use phenix_provider::{
-    AccountIdentity, CredentialVerification, Limits, ProviderFactory,
-};
+use phenix_provider::{AccountIdentity, CredentialVerification, Limits, ProviderFactory};
 use std::{
     error::Error,
     io::{self, IsTerminal, Read},
@@ -146,7 +144,15 @@ pub fn enroll_at(
         return Ok(CredentialVerification::Unsupported);
     }
     let slot = store(spec)?;
-    enroll(plugins, factory, account, slot.as_ref(), read_secret()?, limits, || false)
+    enroll(
+        plugins,
+        factory,
+        account,
+        slot.as_ref(),
+        read_secret()?,
+        limits,
+        || false,
+    )
 }
 
 #[cfg(test)]
@@ -228,12 +234,18 @@ mod tests {
                 || cancelled,
             )
         };
-        assert_eq!(attempt("rejected", false).unwrap(), CredentialVerification::Rejected);
+        assert_eq!(
+            attempt("rejected", false).unwrap(),
+            CredentialVerification::Rejected
+        );
         assert!(attempt("offline", false).is_err());
         assert!(attempt("accepted", true).is_err());
         assert!(attempt("invalid\nkey", false).is_err());
         assert_eq!(slot.load().unwrap().as_str(), "previous");
-        assert_eq!(attempt("accepted", false).unwrap(), CredentialVerification::Accepted);
+        assert_eq!(
+            attempt("accepted", false).unwrap(),
+            CredentialVerification::Accepted
+        );
         assert_eq!(slot.load().unwrap().as_str(), "accepted");
     }
 

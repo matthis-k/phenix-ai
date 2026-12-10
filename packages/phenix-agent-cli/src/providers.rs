@@ -157,6 +157,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn management_metadata_reports_declared_verification_not_authentication() {
+        let catalog = descriptions().unwrap();
+        let providers = catalog.as_array().unwrap();
+        assert_eq!(providers.len(), ids().len());
+        let connection = |id: &str| {
+            &providers
+                .iter()
+                .find(|provider| provider["id"] == id)
+                .unwrap()["connections"][0]
+        };
+        assert_eq!(connection("openrouter")["requires_credential"], true);
+        assert_eq!(
+            connection("openrouter")["supports_credential_verification"],
+            true
+        );
+        assert_eq!(
+            connection("openai")["supports_credential_verification"],
+            false
+        );
+        assert_eq!(connection("ovhcloud-anonymous")["requires_credential"], false);
+        assert!(connection("openrouter").get("authenticated").is_none());
+    }
+
+    #[test]
     fn provider_names_are_unique_and_selection_is_explicit() {
         let ids = ids();
         assert_eq!(ids.len(), plugins().snapshots().count());
