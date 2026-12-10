@@ -21,9 +21,9 @@ use acp::schema::v1::{
 };
 use agent_client_protocol as acp;
 
+mod management;
 #[cfg(test)]
 mod tests;
-mod management;
 mod transport;
 pub use agent_client_protocol::{Error as ManagementError, Result as ManagementResult};
 pub use management::{AccountSelector, Management};

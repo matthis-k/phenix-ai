@@ -37,14 +37,18 @@ impl Host {
     /// Keyring names are host-derived, not client-controlled.
     pub fn new(backend: &str, specs: &[String], limits: Limits) -> Result<Self, LaunchError> {
         if backend != "keyring" || specs.is_empty() {
-            return Err(io::Error::other("managed ACP requires explicit keyring account grants").into());
+            return Err(
+                io::Error::other("managed ACP requires explicit keyring account grants").into(),
+            );
         }
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
         for spec in specs {
             let (selector, label) = spec
                 .split_once('=')
-                .map_or((spec.as_str(), None), |(selector, label)| (selector, Some(label)));
+                .map_or((spec.as_str(), None), |(selector, label)| {
+                    (selector, Some(label))
+                });
             let parts: Vec<_> = selector.split('/').collect();
             let [provider, connection, profile] = parts.as_slice() else {
                 return Err(io::Error::other("expected PROVIDER/CONNECTION/UUID[=LABEL]").into());
@@ -98,11 +102,11 @@ impl Host {
             return false;
         }
         let source: Arc<dyn SecretSource> = grant.slot.clone();
-        let Ok(instance) = grant.factory.authorize(
-            providers::plugins(),
-            grant.identity.clone(),
-            source,
-        ) else {
+        let Ok(instance) =
+            grant
+                .factory
+                .authorize(providers::plugins(), grant.identity.clone(), source)
+        else {
             return false;
         };
         let result = instance.verify_credentials(providers::plugins(), self.limits, || false);
@@ -121,7 +125,8 @@ impl Management for Host {
             for connection in provider["connections"].as_array().ok_or_else(unavailable)? {
                 let connection_id = connection["id"].as_str().ok_or_else(unavailable)?;
                 let granted = self.grants.iter().any(|grant| {
-                    grant.selector.provider_id == id && grant.selector.connection_id == connection_id
+                    grant.selector.provider_id == id
+                        && grant.selector.connection_id == connection_id
                 });
                 let auth = if granted {
                     json!([{"id": "api-key", "label": "API key", "kind": "ApiKey"}])
@@ -146,19 +151,27 @@ impl Management for Host {
     }
 
     fn capabilities(&mut self) -> ManagementResult<Value> {
-        let profiles: Vec<_> = self.grants.iter().map(|grant| json!({
-            "provider_id": grant.selector.provider_id,
-            "connection_id": grant.selector.connection_id,
-            "profile_id": grant.selector.profile_id,
-            "import": true,
-            "revoke": true,
-            "bind_environment": false,
-        })).collect();
+        let profiles: Vec<_> = self
+            .grants
+            .iter()
+            .map(|grant| {
+                json!({
+                    "provider_id": grant.selector.provider_id,
+                    "connection_id": grant.selector.connection_id,
+                    "profile_id": grant.selector.profile_id,
+                    "import": true,
+                    "revoke": true,
+                    "bind_environment": false,
+                })
+            })
+            .collect();
         Ok(json!({"profiles": profiles}))
     }
 
     fn status(&mut self, provider: &str, connection: &str) -> ManagementResult<Value> {
-        let profiles: Vec<_> = self.grants.iter()
+        let profiles: Vec<_> = self
+            .grants
+            .iter()
             .filter(|grant| {
                 grant.selector.provider_id == provider && grant.selector.connection_id == connection
             })
@@ -174,7 +187,8 @@ impl Management for Host {
                     "method_id": "api-key",
                     "status": status,
                 })
-            }).collect();
+            })
+            .collect();
         if profiles.is_empty() {
             return Err(denied());
         }
@@ -185,7 +199,11 @@ impl Management for Host {
         }))
     }
 
-    fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>) -> ManagementResult<Value> {
+    fn import(
+        &mut self,
+        account: AccountSelector,
+        secret: Zeroizing<String>,
+    ) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
         match credentials::enroll(
             providers::plugins(),
@@ -195,7 +213,9 @@ impl Management for Host {
             secret,
             self.limits,
             || false,
-        ).map_err(|_| unavailable())? {
+        )
+        .map_err(|_| unavailable())?
+        {
             CredentialVerification::Accepted => Ok(json!({"ok": true})),
             CredentialVerification::Rejected => {
                 Err(ManagementError::invalid_params().data("credential rejected"))

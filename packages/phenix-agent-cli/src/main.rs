@@ -683,11 +683,15 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             || args.ephemeral
             || !grants.is_empty()
         {
-            return Err(io::Error::other("managed ACP accepts account grants, not a preselected model or session storage").into());
+            return Err(io::Error::other(
+                "managed ACP accepts account grants, not a preselected model or session storage",
+            )
+            .into());
         }
-        let backend = args.credential_store.as_deref().ok_or_else(|| {
-            io::Error::other("managed ACP requires --credential-store")
-        })?;
+        let backend = args
+            .credential_store
+            .as_deref()
+            .ok_or_else(|| io::Error::other("managed ACP requires --credential-store"))?;
         let mut management = management::Host::new(backend, &args.grant_account, provider_limits)?;
         // Until session/account binding is available, this host exposes only
         // management. Never manufacture a session or fall back to a fixture.
@@ -700,7 +704,10 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     if args.credential_store.is_some() || !args.grant_account.is_empty() {
         return Err(io::Error::other("account grants require managed ACP").into());
     }
-    let provider = args.provider.as_deref().ok_or_else(|| io::Error::other("run requires --provider"))?;
+    let provider = args
+        .provider
+        .as_deref()
+        .ok_or_else(|| io::Error::other("run requires --provider"))?;
     let terminal = match args.frontend.as_str() {
         "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => {
             true

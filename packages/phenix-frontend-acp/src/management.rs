@@ -33,7 +33,8 @@ pub trait Management {
     fn providers(&mut self) -> acp::Result<Value>;
     fn capabilities(&mut self) -> acp::Result<Value>;
     fn status(&mut self, provider: &str, connection: &str) -> acp::Result<Value>;
-    fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>) -> acp::Result<Value>;
+    fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>)
+    -> acp::Result<Value>;
     fn revoke(&mut self, account: AccountSelector) -> acp::Result<Value>;
 }
 

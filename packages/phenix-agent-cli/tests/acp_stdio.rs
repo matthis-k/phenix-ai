@@ -319,7 +319,6 @@ fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
     );
 }
 
-
 #[cfg(target_os = "linux")]
 #[test]
 fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
@@ -347,7 +346,10 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
     let (catalog, _) = client.request(3, "_phenix/providers/list", json!({"scope": "user"}));
     let providers = catalog["result"]["providers"].as_array().unwrap();
     let openrouter = providers.iter().find(|p| p["id"] == "openrouter").unwrap();
-    assert_eq!(openrouter["connections"][0]["auth_methods"][0]["kind"], "ApiKey");
+    assert_eq!(
+        openrouter["connections"][0]["auth_methods"][0]["kind"],
+        "ApiKey"
+    );
     let (capabilities, _) = client.request(4, "_phenix/credentials/capabilities", json!({}));
     let accounts = capabilities["result"]["profiles"].as_array().unwrap();
     assert_eq!(accounts.len(), 1);
@@ -375,11 +377,7 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
         }),
     );
     assert!(denied.get("error").is_some());
-    let (session, _) = client.request(
-        7,
-        "session/new",
-        json!({"cwd": "/", "mcpServers": []}),
-    );
+    let (session, _) = client.request(7, "session/new", json!({"cwd": "/", "mcpServers": []}));
     assert!(session.get("error").is_some());
 }
 
