@@ -92,7 +92,7 @@ pub(crate) struct Revoke {
 pub(crate) enum Request {
     Providers(ProviderList),
     Status(ProviderStatus),
-    Capabilities(Capabilities),
+    Capabilities,
     Import(Import),
     Revoke(Revoke),
 }
@@ -112,7 +112,7 @@ impl Request {
                 }
                 host.status(&selector.provider_id, &selector.connection_id)
             }
-            Self::Capabilities(_) => host.capabilities(),
+            Self::Capabilities => host.capabilities(),
             Self::Import(mut request) => {
                 let account = AccountSelector {
                     provider_id: std::mem::take(&mut request.provider_id),

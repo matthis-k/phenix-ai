@@ -341,3 +341,28 @@ proof. A subsequent run selects the exact same credential source.
 
 This CLI operation is the reusable host-side enrollment boundary for managed
 ACP; it does not yet expose interactive account selection in Neovim.
+
+
+### Managed ACP authentication boundary
+
+A trusted launcher may start ACP without a preselected provider, model,
+session root or credential environment variable:
+
+```sh
+phenix-agent run --frontend acp --profile managed \
+  --credential-store keyring \
+  --grant-account openrouter/api/df1f6b8c-04d9-4c62-9d73-2cdafc3db6b2=Personal
+```
+
+The example UUID is illustrative; the real host must supply its own stable
+account UUID. The launcher grants an exact provider/connection/account.
+The runtime derives its keyring slot from that complete identity. The
+existing ACP authentication UI can enumerate only granted actionable
+authentication methods, submit a key, query provider verification and
+remove the local credential. Arbitrary slot names and paths are not
+accepted over ACP. A regular inference launcher has no management grant.
+
+This is the initial authentication-only host; new sessions remain denied
+until managed model and durable session binding are implemented. It is not
+yet the default editor package. Remote OAuth and remote key revocation
+are separate provider operations.

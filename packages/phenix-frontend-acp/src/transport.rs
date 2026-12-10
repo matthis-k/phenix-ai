@@ -209,10 +209,10 @@ pub fn serve_with_management(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: management::Capabilities, reply, _peer| {
+            async move |_request: management::Capabilities, reply, _peer| {
                 submit(
                     &capabilities,
-                    Command::Manage(management::Request::Capabilities(request), reply),
+                    Command::Manage(management::Request::Capabilities, reply),
                 )
             },
             acp::on_receive_request!(),

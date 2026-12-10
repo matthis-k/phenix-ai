@@ -318,3 +318,80 @@ fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
         1
     );
 }
+
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
+    const PROFILE: &str = "df1f6b8c-04d9-4c62-9d73-2cdafc3db6b2";
+    let grant = format!("openrouter/api/{PROFILE}=Personal");
+    let mut client = Client::with_args(&[
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "managed",
+        "--credential-store",
+        "keyring",
+        "--grant-account",
+        &grant,
+    ]);
+    let (before, _) = client.request(1, "_phenix/credentials/capabilities", json!({}));
+    assert!(before.get("error").is_some());
+    let (init, _) = client.request(
+        2,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (catalog, _) = client.request(3, "_phenix/providers/list", json!({"scope": "user"}));
+    let providers = catalog["result"]["providers"].as_array().unwrap();
+    let openrouter = providers.iter().find(|p| p["id"] == "openrouter").unwrap();
+    assert_eq!(openrouter["connections"][0]["auth_methods"][0]["kind"], "ApiKey");
+    let (capabilities, _) = client.request(4, "_phenix/credentials/capabilities", json!({}));
+    let accounts = capabilities["result"]["profiles"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["profile_id"], PROFILE);
+    assert_eq!(accounts[0]["bind_environment"], false);
+    let (denied, _) = client.request(
+        5,
+        "_phenix/credentials/import",
+        json!({
+            "provider_id": "openai",
+            "connection_id": "api",
+            "profile_id": PROFILE,
+            "secret": "fixture-secret-never-log",
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    assert!(!denied.to_string().contains("fixture-secret-never-log"));
+    let (denied, _) = client.request(
+        6,
+        "_phenix/credentials/revoke",
+        json!({
+            "provider_id": "openrouter",
+            "connection_id": "api",
+            "profile_id": "different-account",
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    let (session, _) = client.request(
+        7,
+        "session/new",
+        json!({"cwd": "/", "mcpServers": []}),
+    );
+    assert!(session.get("error").is_some());
+}
+
+#[test]
+fn ordinary_acp_never_grants_account_management() {
+    let mut client = Client::new("local");
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (denied, _) = client.request(2, "_phenix/credentials/capabilities", json!({}));
+    assert_eq!(denied["error"]["code"], -32601);
+}

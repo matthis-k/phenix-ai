@@ -69,7 +69,9 @@ impl Host {
             if !factory.requires_credential() || !factory.supports_credential_verification() {
                 return Err(io::Error::other("provider has no verified key enrollment").into());
             }
-            let slot = credentials::store(&format!("keyring:fbp.account.{profile_id}"))?;
+            let slot = credentials::store(&format!(
+                "keyring:fbp.account.{provider}.{connection}.{profile_id}"
+            ))?;
             grants.push(Grant {
                 selector,
                 identity: AccountIdentity {
