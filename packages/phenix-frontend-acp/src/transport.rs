@@ -318,12 +318,22 @@ pub fn serve_with_management(
                         initialized = true;
                     }
                     let mut capabilities = AgentCapabilities::new().load_session(restorable);
-                    if echo_live_user {
-                        capabilities.meta = Some(
-                            [(LIVE_USER_MESSAGE.into(), true.into())]
-                                .into_iter()
-                                .collect(),
-                        );
+                    let managed_selection = management
+                        .as_ref()
+                        .is_some_and(|host| host.can_create_sessions());
+                    if echo_live_user || managed_selection {
+                        capabilities.meta = Some(Default::default());
+                        if let Some(meta) = capabilities.meta.as_mut() {
+                            if echo_live_user {
+                                meta.insert(LIVE_USER_MESSAGE.into(), true.into());
+                            }
+                            if managed_selection {
+                                meta.insert(
+                                    "io.github.matthis-k.phenix-ai/modelSelection".into(),
+                                    true.into(),
+                                );
+                            }
+                        }
                     }
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(capabilities))

@@ -270,6 +270,10 @@ impl Host {
 }
 
 impl Management for Host {
+    fn can_create_sessions(&self) -> bool {
+        self.sessions.is_some()
+    }
+
     fn providers(&mut self) -> ManagementResult<Value> {
         let descriptions = providers::descriptions().map_err(|_| unavailable())?;
         let mut entries = Vec::new();

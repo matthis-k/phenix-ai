@@ -46,6 +46,10 @@ pub trait Management {
     -> acp::Result<Value>;
     fn revoke(&mut self, account: AccountSelector) -> acp::Result<Value>;
 
+    fn can_create_sessions(&self) -> bool {
+        false
+    }
+
     /// A managed session is composed only after the host validates an
     /// explicit selection. The wire metadata is a selector, not authority.
     fn create_session(
