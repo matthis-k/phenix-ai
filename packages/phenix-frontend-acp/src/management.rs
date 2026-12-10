@@ -33,6 +33,14 @@ pub trait Management {
     fn providers(&mut self) -> acp::Result<Value>;
     fn capabilities(&mut self) -> acp::Result<Value>;
     fn status(&mut self, provider: &str, connection: &str) -> acp::Result<Value>;
+    fn models(
+        &mut self,
+        _account: AccountSelector,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> acp::Result<Value> {
+        Err(acp::Error::method_not_found())
+    }
     fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>)
     -> acp::Result<Value>;
     fn revoke(&mut self, account: AccountSelector) -> acp::Result<Value>;
@@ -52,6 +60,18 @@ pub(crate) struct ProviderStatus {
     scope: String,
     provider_id: String,
     connection_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/providers/models", response = Value)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProviderModels {
+    scope: String,
+    provider_id: String,
+    connection_id: String,
+    profile_id: String,
+    cursor: Option<String>,
+    limit: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
@@ -93,6 +113,7 @@ pub(crate) struct Revoke {
 pub(crate) enum Request {
     Providers(ProviderList),
     Status(ProviderStatus),
+    Models(ProviderModels),
     Capabilities,
     Import(Import),
     Revoke(Revoke),
@@ -112,6 +133,17 @@ impl Request {
                     return Err(super::invalid("invalid provider connection"));
                 }
                 host.status(&selector.provider_id, &selector.connection_id)
+            }
+            Self::Models(request) if request.scope == "user" => {
+                let selector = AccountSelector {
+                    provider_id: request.provider_id,
+                    connection_id: request.connection_id,
+                    profile_id: request.profile_id,
+                };
+                if !selector.valid() || !(1..=256).contains(&request.limit) {
+                    return Err(super::invalid("invalid model catalog request"));
+                }
+                host.models(selector, request.cursor.as_deref(), request.limit)
             }
             Self::Capabilities => host.capabilities(),
             Self::Import(mut request) => {

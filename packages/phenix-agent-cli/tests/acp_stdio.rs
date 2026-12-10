@@ -377,7 +377,19 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
         }),
     );
     assert!(denied.get("error").is_some());
-    let (session, _) = client.request(7, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let (denied, _) = client.request(
+        7,
+        "_phenix/providers/models",
+        json!({
+            "scope": "user",
+            "provider_id": "openrouter",
+            "connection_id": "api",
+            "profile_id": "different-account",
+            "limit": 16,
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    let (session, _) = client.request(8, "session/new", json!({"cwd": "/", "mcpServers": []}));
     assert!(session.get("error").is_some());
 }
 

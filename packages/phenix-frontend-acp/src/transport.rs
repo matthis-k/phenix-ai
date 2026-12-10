@@ -163,6 +163,7 @@ pub fn serve_with_management(
     let prompt = tx.clone();
     let providers = tx.clone();
     let status = tx.clone();
+    let models = tx.clone();
     let capabilities = tx.clone();
     let import = tx.clone();
     let revoke = tx.clone();
@@ -204,6 +205,15 @@ pub fn serve_with_management(
                 submit(
                     &status,
                     Command::Manage(management::Request::Status(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderModels, reply, _peer| {
+                submit(
+                    &models,
+                    Command::Manage(management::Request::Models(request), reply),
                 )
             },
             acp::on_receive_request!(),

@@ -1,13 +1,18 @@
 //! Native account grants for the ACP management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{credentials, providers};
-use phenix_credentials::{SecretSource, SecretStore};
+use phenix_credentials::SecretStore;
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
 use phenix_provider::{
-    AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory,
+    AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use serde_json::{Value, json};
-use std::{collections::HashSet, error::Error, io, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    error::Error,
+    io,
+    sync::Arc,
+};
 use zeroize::Zeroizing;
 
 type LaunchError = Box<dyn Error + Send + Sync>;
@@ -19,9 +24,16 @@ struct Grant {
     slot: Arc<dyn SecretStore>,
 }
 
+struct Catalog {
+    revision: u64,
+    models: Vec<Value>,
+}
+
 pub struct Host {
     grants: Vec<Grant>,
     limits: Limits,
+    revision: u64,
+    catalogs: BTreeMap<String, Catalog>,
 }
 
 fn denied() -> ManagementError {
@@ -86,7 +98,12 @@ impl Host {
                 slot,
             });
         }
-        Ok(Self { grants, limits })
+        Ok(Self {
+            grants,
+            limits,
+            revision: 0,
+            catalogs: BTreeMap::new(),
+        })
     }
 
     fn grant(&self, selector: &AccountSelector) -> ManagementResult<&Grant> {
@@ -96,23 +113,30 @@ impl Host {
             .ok_or_else(denied)
     }
 
-    fn verified(&self, grant: &Grant) -> bool {
-        // A stored credential alone is never authentication evidence.
-        if grant.slot.load().is_err() {
-            return false;
+    fn verified_instance(&self, grant: &Grant) -> ManagementResult<ProviderInstance> {
+        // Verify a snapshot of exact credential bytes, not a mutable source
+        // which could change between verification and the observation.
+        let secret = grant.slot.load().map_err(|_| unavailable())?;
+        let source = Arc::new(phenix_credentials::MemorySecret::new(secret));
+        let instance = grant
+            .factory
+            .authorize(providers::plugins(), grant.identity.clone(), source)
+            .map_err(|_| unavailable())?;
+        match instance.verify_credentials(providers::plugins(), self.limits, || false) {
+            Ok(CredentialVerification::Accepted) => Ok(instance),
+            _ => {
+                instance.revoke();
+                Err(unavailable())
+            }
         }
-        let source: Arc<dyn SecretSource> = grant.slot.clone();
-        let Ok(instance) =
-            grant
-                .factory
-                .authorize(providers::plugins(), grant.identity.clone(), source)
-        else {
-            return false;
-        };
-        let result = instance.verify_credentials(providers::plugins(), self.limits, || false);
-        instance.revoke();
-        matches!(result, Ok(CredentialVerification::Accepted))
     }
+
+    fn verified(&self, grant: &Grant) -> bool {
+        self.verified_instance(grant)
+            .map(|instance| instance.revoke())
+            .is_ok()
+    }
+
 }
 
 impl Management for Host {
@@ -199,6 +223,68 @@ impl Management for Host {
         }))
     }
 
+    fn models(
+        &mut self,
+        account: AccountSelector,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> ManagementResult<Value> {
+        let grant = self.grant(&account)?;
+        let offset = if let Some(cursor) = cursor {
+            let (revision, offset) = cursor.split_once(':').ok_or_else(denied)?;
+            let revision: u64 = revision.parse().map_err(|_| denied())?;
+            let offset: usize = offset.parse().map_err(|_| denied())?;
+            let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
+            if revision != catalog.revision || offset == 0 || offset >= catalog.models.len() {
+                return Err(denied());
+            }
+            offset
+        } else {
+            let instance = self.verified_instance(grant)?;
+            let result = (|| -> ManagementResult<Vec<Value>> {
+                let mut models = Vec::new();
+                for protocol in grant.factory.protocol_ids() {
+                    let catalog = instance
+                        .discover(providers::plugins(), protocol, self.limits, || false)
+                        .map_err(|_| unavailable())?;
+                    for model in catalog.models {
+                        models.push(json!({
+                            "id": model,
+                            "label": model,
+                            "connection_id": account.connection_id,
+                            "protocol_id": protocol,
+                            "endpoint_id": account.connection_id,
+                            "selectable": false,
+                            "origin": "Discovered",
+                        }));
+                    }
+                }
+                Ok(models)
+            })();
+            instance.revoke();
+            let models = result?;
+            self.revision = self.revision.checked_add(1).ok_or_else(unavailable)?;
+            self.catalogs.insert(
+                account.profile_id.clone(),
+                Catalog {
+                    revision: self.revision,
+                    models,
+                },
+            );
+            0
+        };
+        let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
+        let end = offset.saturating_add(limit).min(catalog.models.len());
+        let next_cursor =
+            (end < catalog.models.len()).then(|| format!("{}:{end}", catalog.revision));
+        Ok(json!({
+            "profile_id": account.profile_id,
+            "revision": catalog.revision,
+            "models": &catalog.models[offset..end],
+            "next_cursor": next_cursor,
+        }))
+    }
+
     fn import(
         &mut self,
         account: AccountSelector,
@@ -216,7 +302,10 @@ impl Management for Host {
         )
         .map_err(|_| unavailable())?
         {
-            CredentialVerification::Accepted => Ok(json!({"ok": true})),
+            CredentialVerification::Accepted => {
+                self.catalogs.remove(&account.profile_id);
+                Ok(json!({"ok": true}))
+            }
             CredentialVerification::Rejected => {
                 Err(ManagementError::invalid_params().data("credential rejected"))
             }
@@ -227,6 +316,7 @@ impl Management for Host {
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
         grant.slot.clear().map_err(|_| unavailable())?;
+        self.catalogs.remove(&account.profile_id);
         // API key removal is local only; it is not provider-side revocation.
         Ok(json!({"ok": true}))
     }
