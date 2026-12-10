@@ -109,6 +109,11 @@ fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
             assert_eq!(finished["status"], "completed");
             assert_ne!(previous.as_ref(), Some(&started["toolCallId"]));
             previous = Some(started["toolCallId"].clone());
+            assert!(
+                updates
+                    .iter()
+                    .all(|update| update["sessionUpdate"] != "user_message_chunk")
+            );
             let output = updates
                 .iter()
                 .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
@@ -277,5 +282,39 @@ fn launcher_turn_limits_reach_ordinary_acp_sessions() {
         notices
             .iter()
             .all(|notice| notice["update"]["sessionUpdate"] != "tool_call")
+    );
+}
+
+// This is explicitly negotiated on initialize, not an unconditional live
+// message or an editor-specific duplicated conversation state.
+#[test]
+fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
+    const CAPABILITY: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
+    let mut client = Client::new("local");
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {(CAPABILITY): true}}}),
+    );
+    assert_eq!(
+        init["result"]["agentCapabilities"]["_meta"][CAPABILITY],
+        true
+    );
+    let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let session = new["result"]["sessionId"].as_str().unwrap();
+    let (response, notices) = client.request(
+        3,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
+    );
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    assert_eq!(notices[0]["update"]["sessionUpdate"], "user_message_chunk");
+    assert_eq!(notices[0]["update"]["content"]["text"], "ab");
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
+            .count(),
+        1
     );
 }

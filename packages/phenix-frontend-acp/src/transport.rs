@@ -28,6 +28,8 @@ use std::{
 type Peer = ConnectionTo<Client>;
 type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 
+const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
+
 enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
@@ -218,6 +220,7 @@ pub fn serve(
         result
     });
     let mut initialized = false;
+    let mut echo_live_user = false;
     let mut sessions = BTreeMap::<String, Session>::new();
     let mut next = 0_u64;
     let stamp = std::time::SystemTime::now()
@@ -233,9 +236,26 @@ pub fn serve(
         match command {
             Command::Initialize(request, reply) => {
                 let result = if request.protocol_version == ProtocolVersion::V1 {
-                    initialized = true;
+                    if !initialized {
+                        echo_live_user = request
+                            .client_capabilities
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(LIVE_USER_MESSAGE))
+                            .and_then(|value| value.as_bool())
+                            == Some(true);
+                        initialized = true;
+                    }
+                    let mut capabilities = AgentCapabilities::new().load_session(restorable);
+                    if echo_live_user {
+                        capabilities.meta = Some(
+                            [(LIVE_USER_MESSAGE.into(), true.into())]
+                                .into_iter()
+                                .collect(),
+                        );
+                    }
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(restorable)))
+                        .agent_capabilities(capabilities))
                 } else {
                     Err(invalid("unsupported ACP protocol version"))
                 };
@@ -257,7 +277,8 @@ pub fn serve(
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
                     make_session(SessionAction::Create, &id, &request.cwd)
                         .map_err(|_| internal("session creation failed"))
-                        .map(|session| {
+                        .map(|mut session| {
+                            session.echo_live_user = echo_live_user;
                             sessions.insert(id.clone(), session);
                             NewSessionResponse::new(id)
                         })
@@ -282,8 +303,9 @@ pub fn serve(
                         if sessions.len() >= 32 {
                             return Err(invalid("session limit"));
                         }
-                        let session = make_session(SessionAction::Load, &id, &request.cwd)
+                        let mut session = make_session(SessionAction::Load, &id, &request.cwd)
                             .map_err(|_| invalid("session unavailable"))?;
+                        session.echo_live_user = echo_live_user;
                         session.replay(&id, |update| peer.send_notification(update))?;
                         sessions.insert(id, session);
                     }
