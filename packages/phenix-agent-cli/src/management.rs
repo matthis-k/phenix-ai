@@ -29,6 +29,7 @@ struct Grant {
 struct Catalog {
     revision: u64,
     models: Vec<Value>,
+    source: Arc<PinnedSecret>,
 }
 
 pub struct Host {
@@ -232,14 +233,21 @@ impl Host {
             .ok_or_else(denied)
     }
 
-    fn verified_instance(&self, grant: &Grant) -> ManagementResult<ProviderInstance> {
-        // Verify a snapshot of exact credential bytes, not a mutable source
-        // which could change between verification and the observation.
-        let secret = grant.slot.load().map_err(|_| unavailable())?;
-        let source = Arc::new(PinnedSecret {
+    fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
+        let expected = grant.slot.load().map_err(|_| unavailable())?;
+        Ok(Arc::new(PinnedSecret {
             slot: grant.slot.clone(),
-            expected: secret,
-        });
+            expected,
+        }))
+    }
+
+    fn verified_instance(
+        &self,
+        grant: &Grant,
+        source: Arc<PinnedSecret>,
+    ) -> ManagementResult<ProviderInstance> {
+        // Verify the exact bytes attached to the observation. A changed
+        // slot fails closed instead of changing the selected account.
         let instance = grant
             .factory
             .authorize(providers::plugins(), grant.identity.clone(), source)
@@ -254,11 +262,11 @@ impl Host {
     }
 
     fn verified(&self, grant: &Grant) -> bool {
-        self.verified_instance(grant)
+        Self::pinned_source(grant)
+            .and_then(|source| self.verified_instance(grant, source))
             .map(|instance| instance.revoke())
             .is_ok()
     }
-
 }
 
 impl Management for Host {
@@ -360,9 +368,11 @@ impl Management for Host {
             if revision != catalog.revision || offset == 0 || offset >= catalog.models.len() {
                 return Err(denied());
             }
+            catalog.source.load().map_err(|_| unavailable())?;
             offset
         } else {
-            let instance = self.verified_instance(grant)?;
+            let source = Self::pinned_source(grant)?;
+            let instance = self.verified_instance(grant, source.clone())?;
             let result = (|| -> ManagementResult<Vec<Value>> {
                 let mut models = Vec::new();
                 for protocol in grant.factory.protocol_ids() {
@@ -391,6 +401,7 @@ impl Management for Host {
                 Catalog {
                     revision: self.revision,
                     models,
+                    source,
                 },
             );
             0
@@ -467,7 +478,7 @@ impl Management for Host {
         {
             return Err(denied());
         }
-        let instance = self.verified_instance(grant)?;
+        let instance = self.verified_instance(grant, catalog.source.clone())?;
         let result = (|| -> Result<_, LaunchError> {
             let conversation = session_history(
                 &root.0,
@@ -510,11 +521,26 @@ impl Management for Host {
     }
 }
 
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn pinned_credentials_never_follow_slot_replacement_or_removal() {
+        let slot = Arc::new(phenix_credentials::MemorySecret::new(Zeroizing::new(
+            "original".into(),
+        )));
+        let source = PinnedSecret {
+            slot: slot.clone(),
+            expected: slot.load().unwrap(),
+        };
+        assert_eq!(source.load().unwrap().as_str(), "original");
+        slot.save(Zeroizing::new("other-account".into())).unwrap();
+        assert!(source.load().is_err());
+        slot.clear().unwrap();
+        assert!(source.load().is_err());
+    }
 
     #[test]
     fn provisioned_account_identity_survives_restart_and_corruption_fails_closed() {
