@@ -376,3 +376,13 @@ load is intentionally not advertised until the durable binding contract is
 integrated; no resume under a different provider/account/model.
 Remote OAuth and remote key revocation remain separate provider operations.
 The managed editor client is not yet packaged.
+
+
+For an installed editor launcher, use `--grant-provider openrouter/api`
+instead of hardcoding a UUID. The launcher must grant an existing private
+`--session-root`. Under that root's exclusive lock, Phenix creates/reuses
+one stable local account identity per explicitly granted connection.
+The registry contains UUID metadata only; the secret stays in Secret Service.
+This initially provisions one Personal profile per connection; additional
+independent account identities can be explicitly granted. No automatic
+provider routing or account pool is involved.

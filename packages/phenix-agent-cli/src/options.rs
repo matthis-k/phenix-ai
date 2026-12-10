@@ -50,6 +50,9 @@ pub struct RunArgs {
     /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].
     #[arg(long)]
     pub grant_account: Vec<String>,
+    /// Provision a stable local account for this trusted PROVIDER/CONNECTION.
+    #[arg(long)]
+    pub grant_provider: Vec<String>,
     /// Explicit managed credential backend (keyring).
     #[arg(long)]
     pub credential_store: Option<String>,

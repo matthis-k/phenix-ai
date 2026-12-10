@@ -66,6 +66,85 @@ fn unavailable() -> ManagementError {
     ManagementError::internal_error().data("credential operation unavailable")
 }
 
+/// Called only under the private launcher root lock. Persist non-secret UUID
+/// metadata; the OS keyring remains the exclusive secret store.
+#[cfg(unix)]
+pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, LaunchError> {
+    use std::{
+        fs::{self, DirBuilder, OpenOptions},
+        io::{Read, Write},
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    };
+
+    let directory = root.join(".accounts");
+    match DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("account registry must be private").into());
+    }
+    let mut accounts = Vec::new();
+    let mut seen = HashSet::new();
+    for spec in specs {
+        let (provider, connection) = spec
+            .split_once('/')
+            .ok_or_else(|| io::Error::other("expected PROVIDER/CONNECTION"))?;
+        let selector = AccountSelector {
+            provider_id: provider.into(),
+            connection_id: connection.into(),
+            profile_id: "provision".into(),
+        };
+        if !selector.valid() || !seen.insert(spec) {
+            return Err(io::Error::other("invalid or duplicate provider grant").into());
+        }
+        let factory = providers::select(provider, connection)
+            .ok_or_else(|| io::Error::other("unknown provider connection"))?;
+        if !factory.requires_credential() || !factory.supports_credential_verification() {
+            return Err(io::Error::other("provider has no verified key enrollment").into());
+        }
+        let path = directory.join(format!("{provider}.{connection}.uuid"));
+        let id = match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.is_file()
+                    || metadata.permissions().mode() & 0o077 != 0
+                    || metadata.len() != 36
+                {
+                    return Err(io::Error::other("invalid account registry entry").into());
+                }
+                let mut value = String::new();
+                fs::File::open(&path)?.take(37).read_to_string(&mut value)?;
+                let id = AccountId::parse(&value)?;
+                if value != id.as_uuid().to_string() {
+                    return Err(io::Error::other("invalid account registry identity").into());
+                }
+                id
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let id = AccountId::generate();
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)?;
+                file.write_all(id.as_uuid().to_string().as_bytes())?;
+                file.sync_all()?;
+                id
+            }
+            Err(error) => return Err(error.into()),
+        };
+        accounts.push(format!("{provider}/{connection}/{}=Personal", id.as_uuid()));
+    }
+    Ok(accounts)
+}
+
+#[cfg(not(unix))]
+pub fn provision_accounts(_: &Path, _: &[String]) -> Result<Vec<String>, LaunchError> {
+    Err(io::Error::other("private account registry requires Unix").into())
+}
+
 impl Host {
     /// Each grant names an exact UUID chosen by the trusted launcher.
     /// Keyring names are host-derived, not client-controlled.
@@ -428,5 +507,32 @@ impl Management for Host {
         self.invalidate(&account.profile_id);
         // API key removal is local only; it is not provider-side revocation.
         Ok(json!({"ok": true}))
+    }
+}
+
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn provisioned_account_identity_survives_restart_and_corruption_fails_closed() {
+        let root = std::env::temp_dir().join(format!(
+            "phenix-managed-registry-{}",
+            AccountId::generate().as_uuid()
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let _lock = crate::lock_session_root(&root).unwrap();
+        let specs = vec!["openrouter/api".into()];
+        let first = provision_accounts(&root, &specs).unwrap();
+        let second = provision_accounts(&root, &specs).unwrap();
+        assert_eq!(first, second);
+        assert!(provision_accounts(&root, &["openai/api".into()]).is_err());
+        let registry = root.join(".accounts/openrouter.api.uuid");
+        std::fs::write(&registry, "invalid").unwrap();
+        assert!(provision_accounts(&root, &specs).is_err());
+        drop(_lock);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

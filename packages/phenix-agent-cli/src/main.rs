@@ -691,24 +691,32 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             .credential_store
             .as_deref()
             .ok_or_else(|| io::Error::other("managed ACP requires --credential-store"))?;
-        let mut management = management::Host::new(backend, &args.grant_account, provider_limits)?;
-        // A private root is an explicit host grant. Resume remains disabled
-        // until durable account/model/workspace binding is reconciled.
-        let _lock = if let Some(root) = args.session_root.as_deref() {
-            let root = PathBuf::from(root);
-            let lock = lock_session_root(&root)?;
+        let mut accounts = args.grant_account;
+        let root = args.session_root.as_deref().map(PathBuf::from);
+        let _lock = root.as_deref().map(lock_session_root).transpose()?;
+        if !args.grant_provider.is_empty() {
+            if backend != "keyring" {
+                return Err(io::Error::other("managed accounts require keyring").into());
+            }
+            let root = root.as_deref().ok_or_else(|| {
+                io::Error::other("provider provisioning requires a private session root")
+            })?;
+            accounts.extend(management::provision_accounts(root, &args.grant_provider)?);
+        }
+        let mut management = management::Host::new(backend, &accounts, provider_limits)?;
+        if let Some(root) = root {
             management.enable_sessions(root, limits);
-            Some(lock)
-        } else {
-            None
-        };
+        }
         return phenix_frontend_acp::serve_with_management(
             false,
             |_, _, _| Err(io::Error::other("no selected model session").into()),
             Some(&mut management),
         );
     }
-    if args.credential_store.is_some() || !args.grant_account.is_empty() {
+    if args.credential_store.is_some()
+        || !args.grant_account.is_empty()
+        || !args.grant_provider.is_empty()
+    {
         return Err(io::Error::other("account grants require managed ACP").into());
     }
     let provider = args
