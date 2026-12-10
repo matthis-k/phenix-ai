@@ -248,10 +248,11 @@ pub fn serve(
                     }
                     let mut capabilities = AgentCapabilities::new().load_session(restorable);
                     if echo_live_user {
-                        capabilities = capabilities.meta(acp::schema::Meta::from_iter([(
-                            LIVE_USER_MESSAGE.into(),
-                            true.into(),
-                        )]));
+                        capabilities.meta = Some(
+                            [(LIVE_USER_MESSAGE.into(), true.into())]
+                                .into_iter()
+                                .collect(),
+                        );
                     }
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(capabilities))
