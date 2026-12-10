@@ -346,9 +346,21 @@ pub fn serve_with_management(
                 } else {
                     next += 1;
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
-                    make_session(SessionAction::Create, &id, &request.cwd)
-                        .map_err(|_| internal("session creation failed"))
-                        .map(|mut session| {
+                    let session = if let Some(host) = management.as_deref_mut() {
+                        let selection = request
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("io.github.matthis-k.phenix-ai/modelSelection"))
+                            .cloned()
+                            .ok_or_else(|| invalid("explicit account and model selection required"));
+                        selection.and_then(|selection| {
+                            host.create_session(&id, &request.cwd, selection)
+                        })
+                    } else {
+                        make_session(SessionAction::Create, &id, &request.cwd)
+                            .map_err(|_| internal("session creation failed"))
+                    };
+                    session.map(|mut session| {
                             session.echo_live_user = echo_live_user;
                             sessions.insert(id.clone(), session);
                             NewSessionResponse::new(id)

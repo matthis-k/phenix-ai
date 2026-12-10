@@ -3,6 +3,7 @@
 use agent_client_protocol as acp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Exact selector, not proof of authority.
@@ -44,6 +45,17 @@ pub trait Management {
     fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>)
     -> acp::Result<Value>;
     fn revoke(&mut self, account: AccountSelector) -> acp::Result<Value>;
+
+    /// A managed session is composed only after the host validates an
+    /// explicit selection. The wire metadata is a selector, not authority.
+    fn create_session(
+        &mut self,
+        _id: &str,
+        _cwd: &Path,
+        _selection: Value,
+    ) -> acp::Result<super::Session> {
+        Err(acp::Error::method_not_found())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]

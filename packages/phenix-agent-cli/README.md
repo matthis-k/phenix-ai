@@ -362,7 +362,17 @@ authentication methods, submit a key, query provider verification and
 remove the local credential. Arbitrary slot names and paths are not
 accepted over ACP. A regular inference launcher has no management grant.
 
-This is the initial authentication-only host; new sessions remain denied
-until managed model and durable session binding are implemented. It is not
-yet the default editor package. Remote OAuth and remote key revocation
-are separate provider operations.
+With an additional explicitly granted private `--session-root`, the host
+can compose a new session from a verified account catalog. The existing
+`_phenix/providers/models` request returns paged observations. The standard
+ACP `session/new` request must include
+`_meta["io.github.matthis-k.phenix-ai/modelSelection"]` containing exactly
+`provider_id`, `connection_id`, `profile_id`, `protocol_id`, `model_id`
+and `revision` from that catalog. Stale or unoffered selections are denied.
+The host verifies the exact credential again before composing, and refuses
+a changed credential on subsequent requests. Local credential removal or
+replacement revokes current instances. Session journals are persistent but
+load is intentionally not advertised until the durable binding contract is
+integrated; no resume under a different provider/account/model.
+Remote OAuth and remote key revocation remain separate provider operations.
+The managed editor client is not yet packaged.

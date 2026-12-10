@@ -1,12 +1,14 @@
 //! Native account grants for the ACP management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
-use crate::{credentials, providers};
-use phenix_credentials::SecretStore;
+use crate::{LocalFiles, chat_host, credentials, providers, session_history};
+use phenix_agent::{frontend::TurnLimits, harness::Composition};
+use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
@@ -34,6 +36,26 @@ pub struct Host {
     limits: Limits,
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
+    sessions: Option<(PathBuf, TurnLimits)>,
+    instances: Vec<(String, ProviderInstance)>,
+}
+
+/// A conversation may not silently change remote account when a stored key
+/// is rotated or cleared, even by another process. Keep a zeroizing snapshot
+/// solely to compare against the current slot on every provider request.
+struct PinnedSecret {
+    slot: Arc<dyn SecretStore>,
+    expected: Zeroizing<String>,
+}
+
+impl SecretSource for PinnedSecret {
+    fn load(&self) -> Result<Zeroizing<String>, SecretError> {
+        let current = self.slot.load()?;
+        if current.as_str() != self.expected.as_str() {
+            return Err(SecretError::Unavailable);
+        }
+        Ok(current)
+    }
 }
 
 fn denied() -> ManagementError {
@@ -103,7 +125,25 @@ impl Host {
             limits,
             revision: 0,
             catalogs: BTreeMap::new(),
+            sessions: None,
+            instances: Vec::new(),
         })
+    }
+
+    pub fn enable_sessions(&mut self, root: PathBuf, limits: TurnLimits) {
+        self.sessions = Some((root, limits));
+    }
+
+    fn invalidate(&mut self, profile: &str) {
+        self.catalogs.remove(profile);
+        self.instances.retain(|(id, instance)| {
+            if id == profile {
+                instance.revoke();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn grant(&self, selector: &AccountSelector) -> ManagementResult<&Grant> {
@@ -117,7 +157,10 @@ impl Host {
         // Verify a snapshot of exact credential bytes, not a mutable source
         // which could change between verification and the observation.
         let secret = grant.slot.load().map_err(|_| unavailable())?;
-        let source = Arc::new(phenix_credentials::MemorySecret::new(secret));
+        let source = Arc::new(PinnedSecret {
+            slot: grant.slot.clone(),
+            expected: secret,
+        });
         let instance = grant
             .factory
             .authorize(providers::plugins(), grant.identity.clone(), source)
@@ -254,7 +297,7 @@ impl Management for Host {
                             "connection_id": account.connection_id,
                             "protocol_id": protocol,
                             "endpoint_id": account.connection_id,
-                            "selectable": false,
+                            "selectable": self.sessions.is_some(),
                             "origin": "Discovered",
                         }));
                     }
@@ -303,7 +346,7 @@ impl Management for Host {
         .map_err(|_| unavailable())?
         {
             CredentialVerification::Accepted => {
-                self.catalogs.remove(&account.profile_id);
+                self.invalidate(&account.profile_id);
                 Ok(json!({"ok": true}))
             }
             CredentialVerification::Rejected => {
@@ -313,10 +356,76 @@ impl Management for Host {
         }
     }
 
+    fn create_session(
+        &mut self,
+        id: &str,
+        _cwd: &Path,
+        selection: Value,
+    ) -> ManagementResult<phenix_frontend_acp::Session> {
+        let root = self.sessions.as_ref().ok_or_else(denied)?;
+        let field = |key: &str| {
+            selection[key].as_str().filter(|value| !value.is_empty()).ok_or_else(denied)
+        };
+        let account = AccountSelector {
+            provider_id: field("provider_id")?.into(),
+            connection_id: field("connection_id")?.into(),
+            profile_id: field("profile_id")?.into(),
+        };
+        let grant = self.grant(&account)?;
+        let protocol = field("protocol_id")?;
+        let model = field("model_id")?;
+        let revision = selection["revision"].as_u64().ok_or_else(denied)?;
+        if selection.as_object().is_none_or(|value| value.len() != 6) {
+            return Err(denied());
+        }
+        let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
+        if catalog.revision != revision
+            || !catalog.models.iter().any(|entry| {
+                entry["id"] == model
+                    && entry["protocol_id"] == protocol
+                    && entry["selectable"] == true
+            })
+        {
+            return Err(denied());
+        }
+        let instance = self.verified_instance(grant)?;
+        let result = (|| -> Result<_, LaunchError> {
+            let conversation = session_history(
+                &root.0,
+                phenix_frontend_acp::SessionAction::Create,
+                id,
+            )?;
+            let files = LocalFiles::parse(&[])?;
+            let host = chat_host(
+                &instance,
+                &conversation,
+                protocol,
+                model,
+                &files,
+                Composition {
+                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    ..Default::default()
+                },
+                self.limits,
+            )?;
+            Ok(phenix_frontend_acp::Session::new(host, conversation, root.1))
+        })();
+        match result {
+            Ok(session) => {
+                self.instances.push((account.profile_id, instance));
+                Ok(session)
+            }
+            Err(_) => {
+                instance.revoke();
+                Err(unavailable())
+            }
+        }
+    }
+
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
         grant.slot.clear().map_err(|_| unavailable())?;
-        self.catalogs.remove(&account.profile_id);
+        self.invalidate(&account.profile_id);
         // API key removal is local only; it is not provider-side revocation.
         Ok(json!({"ok": true}))
     }

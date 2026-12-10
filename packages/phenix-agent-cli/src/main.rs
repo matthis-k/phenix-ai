@@ -679,12 +679,11 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             || args.model.is_some()
             || args.credential.is_some()
             || args.database.is_some()
-            || args.session_root.is_some()
             || args.ephemeral
             || !grants.is_empty()
         {
             return Err(io::Error::other(
-                "managed ACP accepts account grants, not a preselected model or session storage",
+                "managed ACP accepts account grants, not a preselected model or local tool grants",
             )
             .into());
         }
@@ -693,8 +692,16 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             .as_deref()
             .ok_or_else(|| io::Error::other("managed ACP requires --credential-store"))?;
         let mut management = management::Host::new(backend, &args.grant_account, provider_limits)?;
-        // Until session/account binding is available, this host exposes only
-        // management. Never manufacture a session or fall back to a fixture.
+        // A private root is an explicit host grant. Resume remains disabled
+        // until durable account/model/workspace binding is reconciled.
+        let _lock = if let Some(root) = args.session_root.as_deref() {
+            let root = PathBuf::from(root);
+            let lock = lock_session_root(&root)?;
+            management.enable_sessions(root, limits);
+            Some(lock)
+        } else {
+            None
+        };
         return phenix_frontend_acp::serve_with_management(
             false,
             |_, _, _| Err(io::Error::other("no selected model session").into()),
