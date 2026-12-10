@@ -360,21 +360,24 @@ pub fn serve_with_management(
                         let selection = request
                             .meta
                             .as_ref()
-                            .and_then(|meta| meta.get("io.github.matthis-k.phenix-ai/modelSelection"))
+                            .and_then(|meta| {
+                                meta.get("io.github.matthis-k.phenix-ai/modelSelection")
+                            })
                             .cloned()
-                            .ok_or_else(|| invalid("explicit account and model selection required"));
-                        selection.and_then(|selection| {
-                            host.create_session(&id, &request.cwd, selection)
-                        })
+                            .ok_or_else(|| {
+                                invalid("explicit account and model selection required")
+                            });
+                        selection
+                            .and_then(|selection| host.create_session(&id, &request.cwd, selection))
                     } else {
                         make_session(SessionAction::Create, &id, &request.cwd)
                             .map_err(|_| internal("session creation failed"))
                     };
                     session.map(|mut session| {
-                            session.echo_live_user = echo_live_user;
-                            sessions.insert(id.clone(), session);
-                            NewSessionResponse::new(id)
-                        })
+                        session.echo_live_user = echo_live_user;
+                        sessions.insert(id.clone(), session);
+                        NewSessionResponse::new(id)
+                    })
                 };
                 let _ = reply.respond_with_result(result);
             }

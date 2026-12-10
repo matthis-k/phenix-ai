@@ -458,7 +458,10 @@ impl Management for Host {
     ) -> ManagementResult<phenix_frontend_acp::Session> {
         let root = self.sessions.as_ref().ok_or_else(denied)?;
         let field = |key: &str| {
-            selection[key].as_str().filter(|value| !value.is_empty()).ok_or_else(denied)
+            selection[key]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(denied)
         };
         let account = AccountSelector {
             provider_id: field("provider_id")?.into(),
@@ -484,11 +487,8 @@ impl Management for Host {
         }
         let instance = self.verified_instance(grant, catalog.source.clone())?;
         let result = (|| -> Result<_, LaunchError> {
-            let conversation = session_history(
-                &root.0,
-                phenix_frontend_acp::SessionAction::Create,
-                id,
-            )?;
+            let conversation =
+                session_history(&root.0, phenix_frontend_acp::SessionAction::Create, id)?;
             let files = LocalFiles::parse(&[])?;
             let host = chat_host(
                 &instance,
@@ -502,7 +502,11 @@ impl Management for Host {
                 },
                 self.limits,
             )?;
-            Ok(phenix_frontend_acp::Session::new(host, conversation, root.1))
+            Ok(phenix_frontend_acp::Session::new(
+                host,
+                conversation,
+                root.1,
+            ))
         })();
         match result {
             Ok(session) => {
@@ -552,7 +556,10 @@ mod tests {
             "phenix-managed-registry-{}",
             AccountId::generate().as_uuid()
         ));
-        std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
         let _lock = crate::lock_session_root(&root).unwrap();
         let specs = vec!["openrouter/api".into()];
         let first = provision_accounts(&root, &specs).unwrap();
