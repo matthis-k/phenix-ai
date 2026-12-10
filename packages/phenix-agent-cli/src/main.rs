@@ -585,9 +585,40 @@ fn run(cli: options::Cli) -> Result<(), Box<dyn Error + Send + Sync>> {
             CredentialCommand::Clear { source } => credentials::manage("clear", &source),
         },
         Command::Provider { command } => match command {
-            ProviderCommand::List => {
-                println!("{}", serde_json::to_string(&providers::ids())?);
+            ProviderCommand::List { details } => {
+                if details {
+                    println!("{}", providers::descriptions()?);
+                } else {
+                    println!("{}", serde_json::to_string(&providers::ids())?);
+                }
                 Ok(())
+            }
+            ProviderCommand::Authenticate { selection, limits } => {
+                let limits = limits.limits()?;
+                let factory = select_provider(&selection.provider, &selection.connection)?;
+                let result = credentials::enroll_at(
+                    providers::plugins(),
+                    &factory,
+                    AccountIdentity {
+                        id: AccountId::generate(),
+                        label: None,
+                    },
+                    &selection.credential,
+                    limits,
+                )?;
+                match result {
+                    CredentialVerification::Accepted => {
+                        println!("accepted");
+                        Ok(())
+                    }
+                    CredentialVerification::Rejected => {
+                        Err(io::Error::other("provider rejected credential; slot unchanged").into())
+                    }
+                    CredentialVerification::Unsupported => Err(io::Error::other(
+                        "provider does not support verified key enrollment; slot unchanged",
+                    )
+                    .into()),
+                }
             }
             ProviderCommand::Verify { selection, limits } => {
                 let limits = limits.limits()?;

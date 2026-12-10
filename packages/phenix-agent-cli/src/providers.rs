@@ -115,6 +115,39 @@ pub fn ids() -> Vec<String> {
     ids
 }
 
+/// Declaration metadata for management clients; never a model offer or
+/// verified account. Iterate actual loaded revisions instead of an ID table.
+pub fn descriptions() -> Result<serde_json::Value, phenix_graph::Failure> {
+    let mut providers = Vec::new();
+    for snapshot in plugins().snapshots() {
+        for (_, kind, id) in snapshot.keys() {
+            if kind != ProviderDefinition::KIND {
+                continue;
+            }
+            let definition = snapshot
+                .get::<ProviderDefinition>(id)
+                .ok_or_else(|| phenix_graph::Failure::application_message("provider missing"))?;
+            let mut connections = Vec::new();
+            for connection in definition.connection_ids() {
+                let factory = ProviderFactory::select(plugins(), snapshot.name(), id, connection)?;
+                connections.push(serde_json::json!({
+                    "id": connection,
+                    "protocols": factory.protocol_ids().collect::<Vec<_>>(),
+                    "requires_credential": factory.requires_credential(),
+                    "supports_credential_verification": factory.supports_credential_verification(),
+                }));
+            }
+            providers.push(serde_json::json!({
+                "id": id,
+                "plugin": snapshot.name(),
+                "revision": snapshot.revision(),
+                "connections": connections,
+            }));
+        }
+    }
+    Ok(serde_json::Value::Array(providers))
+}
+
 pub fn select(id: &str, connection: &str) -> Option<ProviderFactory> {
     ProviderFactory::select(plugins(), &format!("provider.{id}"), id, connection).ok()
 }

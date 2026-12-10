@@ -321,3 +321,23 @@ Completions tool and SSE format. No support for Responses or Messages native
 protocols is implied. Live calls and billing-source behavior need verification.
 See https://opencode.ai/docs/console/api/inference/ and
 https://opencode.ai/docs/console/go/ for current API details.
+
+
+### Verified credential enrollment
+
+`phenix-agent provider list --details` reports declared connections, protocols
+and verification support, not authenticated accounts or usable model offers.
+
+A native management client may submit exact secret bytes over stdin to
+`phenix-agent provider authenticate --provider openrouter --connection api
+--credential keyring:openrouter.personal`. This stages the proposed key in
+memory and verifies it remotely before replacing the named OS Secret Service
+slot. Rejection, unavailable verification, cancellation, or unsupported
+verification leaves the existing slot unchanged. No environment variable or
+plaintext fallback is needed. A private file slot remains an explicit host
+choice. Only providers declaring a real key verifier can use this operation;
+currently OpenRouter. Successful enrollment is not quota or model entitlement
+proof. A subsequent run selects the exact same credential source.
+
+This CLI operation is the reusable host-side enrollment boundary for managed
+ACP; it does not yet expose interactive account selection in Neovim.

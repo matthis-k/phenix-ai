@@ -90,7 +90,18 @@ pub struct ProviderConnection {
 #[derive(Subcommand)]
 pub enum ProviderCommand {
     /// List loaded provider identities.
-    List,
+    List {
+        /// Include connection, protocol and verification support metadata.
+        #[arg(long)]
+        details: bool,
+    },
+    /// Verify a new key from stdin, then save to an explicit writable slot.
+    Authenticate {
+        #[command(flatten)]
+        selection: ProviderConnection,
+        #[command(flatten)]
+        limits: ProviderLimitArgs,
+    },
     /// Request a catalog observation for one protocol.
     Models {
         #[command(flatten)]

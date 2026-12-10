@@ -456,6 +456,11 @@ impl ProviderDefinition {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    /// Declared connection identities, independent of account state.
+    pub fn connection_ids(&self) -> impl Iterator<Item = &str> + '_ {
+        self.connections.iter().map(|connection| connection.id.as_str())
+    }
 }
 
 impl Contribution for ProviderDefinition {
@@ -573,6 +578,17 @@ impl ProviderFactory {
             .protocols
             .iter()
             .map(|protocol| protocol.id.as_str())
+    }
+
+    /// Whether this connection requires a secret, not whether one is stored.
+    pub fn requires_credential(&self) -> bool {
+        self.connection.auth.requires_credential()
+    }
+
+    /// Whether a provider-owned remote verification operation is declared.
+    /// This does not imply that any account is authenticated.
+    pub fn supports_credential_verification(&self) -> bool {
+        self.connection.verifier.is_some()
     }
 
     pub fn plugin_id(&self) -> &str {
