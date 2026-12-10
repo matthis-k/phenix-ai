@@ -23,8 +23,10 @@ use agent_client_protocol as acp;
 
 #[cfg(test)]
 mod tests;
+mod management;
 mod transport;
-pub use transport::{SessionAction, serve};
+pub use management::{AccountSelector, Management};
+pub use transport::{SessionAction, serve, serve_with_management};
 
 const OWNER: &str = "phenix.frontend.acp";
 const INPUT: &str = "acp-sdk-prompt";

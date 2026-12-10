@@ -1,5 +1,5 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
-use super::{Session, internal, invalid};
+use super::{Session, internal, invalid, management};
 use acp::schema::{
     ProtocolVersion,
     v1::{
@@ -34,6 +34,7 @@ enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
+    Manage(management::Request, Responder<serde_json::Value>),
     Prompt(
         PromptRequest,
         Responder<PromptResponse>,
@@ -48,6 +49,7 @@ impl Command {
             Self::Initialize(_, reply) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
+            Self::Manage(_, reply) => reply.respond_with_error(error),
             Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
         }
     }
@@ -140,7 +142,16 @@ fn valid_id(id: &str) -> bool {
 /// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
     restorable: bool,
+    make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+) -> Result<(), CallbackError> {
+    serve_with_management(restorable, make_session, None)
+}
+
+/// Only the trusted launcher installs a management grant.
+pub fn serve_with_management(
+    restorable: bool,
     mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+    mut management: Option<&mut dyn management::Management>,
 ) -> Result<(), CallbackError> {
     let mut worker = JobWorker::new()?;
     let (tx, rx) = sync_channel(16);
@@ -150,6 +161,11 @@ pub fn serve(
     let new = tx.clone();
     let load = tx.clone();
     let prompt = tx.clone();
+    let providers = tx.clone();
+    let status = tx.clone();
+    let capabilities = tx.clone();
+    let import = tx.clone();
+    let revoke = tx.clone();
     let admission = pending.clone();
     let cancellation = pending.clone();
     let on_close = closed.clone();
@@ -171,6 +187,51 @@ pub fn serve(
         .on_receive_request(
             async move |request: LoadSessionRequest, reply, peer| {
                 submit(&load, Command::Load(request, reply, peer))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderList, reply, _peer| {
+                submit(
+                    &providers,
+                    Command::Manage(management::Request::Providers(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderStatus, reply, _peer| {
+                submit(
+                    &status,
+                    Command::Manage(management::Request::Status(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::Capabilities, reply, _peer| {
+                submit(
+                    &capabilities,
+                    Command::Manage(management::Request::Capabilities(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::Import, reply, _peer| {
+                submit(
+                    &import,
+                    Command::Manage(management::Request::Import(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::Revoke, reply, _peer| {
+                submit(
+                    &revoke,
+                    Command::Manage(management::Request::Revoke(request), reply),
+                )
             },
             acp::on_receive_request!(),
         )
@@ -311,6 +372,16 @@ pub fn serve(
                     }
                     Ok(LoadSessionResponse::new())
                 })();
+                let _ = reply.respond_with_result(result);
+            }
+            Command::Manage(request, reply) => {
+                let result = if !initialized {
+                    Err(invalid("initialize required"))
+                } else if let Some(host) = management.as_deref_mut() {
+                    request.dispatch(host)
+                } else {
+                    Err(acp::Error::method_not_found())
+                };
                 let _ = reply.respond_with_result(result);
             }
             Command::Prompt(request, reply, peer, flag) => {

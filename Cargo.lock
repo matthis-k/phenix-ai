@@ -1485,6 +1485,9 @@ dependencies = [
  "phenix-kernel",
  "phenix-plugin",
  "phenix-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
