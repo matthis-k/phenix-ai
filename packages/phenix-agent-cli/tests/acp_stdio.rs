@@ -437,6 +437,7 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         );
         let caps = &init["result"]["agentCapabilities"];
         assert_eq!(caps["loadSession"], true);
+        assert!(caps["sessionCapabilities"]["list"].is_object());
         let meta = &caps["_meta"];
         assert_eq!(meta[SELECTION], true);
         let offers = meta["io.github.matthis-k.phenix-ai/anonymousModels"]
@@ -479,6 +480,8 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     assert!(warm.get("result").is_some(), "{warm}");
     drop(client);
     let (mut wrong, _) = start("other");
+    let (hidden, _) = wrong.request(7, "session/list", json!({"cwd": cwd}));
+    assert_eq!(hidden["result"]["sessions"], json!([]));
     let (reply, events) = wrong.request(2, "session/load", load.clone());
     assert!(reply.get("error").is_some() && events.is_empty());
     drop(wrong);
@@ -503,12 +506,40 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     let (old, _) = ordinary.request(3, "session/new", json!({"cwd": cwd, "mcpServers": []}));
     drop(ordinary);
     let (mut restarted, _) = start("one/model");
+    let (listed, _) = restarted.request(7, "session/list", json!({"cwd": cwd}));
+    let list = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["sessionId"], id);
+    assert!(list[0]["title"].as_str().unwrap().contains("one/model"));
+    let (foreign, _) = restarted.request(8, "session/list", json!({"cwd": root}));
+    assert_eq!(foreign["result"]["sessions"], json!([]));
+    let (invalid, _) = restarted.request(9, "session/list", json!({"cursor": "../forged"}));
+    assert!(invalid.get("error").is_some());
     let (loaded, _) = restarted.request(2, "session/load", load.clone());
     assert!(loaded.get("result").is_some(), "{loaded}");
     let mut unbound = load;
     unbound["sessionId"] = old["result"]["sessionId"].clone();
     let (reply, events) = restarted.request(3, "session/load", unbound);
     assert!(reply.get("error").is_some() && events.is_empty());
+    // A new conversation can arrive between pages. The cursor must
+    // retain the previous boundary and never duplicate an earlier entry.
+    for index in 0..31 {
+        let (created, _) = restarted.request(index + 10, "session/new", new(&choice));
+        assert!(created.get("result").is_some());
+    }
     drop(restarted);
+    let (mut paged, _) = start("one/model");
+    let (created, _) = paged.request(2, "session/new", new(&choice));
+    assert!(created.get("result").is_some());
+    let (first, _) = paged.request(3, "session/list", json!({}));
+    assert_eq!(first["result"]["sessions"].as_array().unwrap().len(), 32);
+    let cursor = first["result"]["nextCursor"].as_str().unwrap();
+    let (created, _) = paged.request(4, "session/new", new(&choice));
+    assert!(created.get("result").is_some());
+    let (tail, _) = paged.request(5, "session/list", json!({"cursor": cursor}));
+    assert_eq!(tail["result"]["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["result"]["sessions"][0]["sessionId"], id);
+    assert!(tail["result"].get("nextCursor").is_none());
+    drop(paged);
     std::fs::remove_dir_all(&root).unwrap();
 }

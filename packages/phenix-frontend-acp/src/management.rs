@@ -55,6 +55,19 @@ pub trait Management {
         Vec::new()
     }
 
+    fn can_list_sessions(&self) -> bool {
+        false
+    }
+
+    /// List local metadata only. Every load must still check authorization.
+    fn list_sessions(
+        &self,
+        _cwd: &Path,
+        _cursor: Option<&str>,
+    ) -> acp::Result<super::ListSessionsResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
     /// Revalidate the durable binding even when this session is already live.
     fn load_session(&mut self, _id: &str, _cwd: &Path) -> acp::Result<super::Session> {
         Err(acp::Error::method_not_found())

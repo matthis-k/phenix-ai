@@ -8,7 +8,7 @@ use crate::{
 use phenix_agent::{frontend::TurnLimits, harness::Composition};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
-use phenix_frontend_acp::{Session, SessionAction};
+use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
@@ -647,6 +647,81 @@ impl Management for Host {
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
         binding::create(&registry, &binding).map_err(|_| unavailable())?;
         self.compose(id, conversation, &binding.model, instance)
+    }
+
+    fn can_list_sessions(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn list_sessions(
+        &self,
+        cwd: &Path,
+        cursor: Option<&str>,
+    ) -> ManagementResult<ListSessionsResponse> {
+        const PAGE: usize = 32;
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        // Session IDs contain the creation timestamp followed by the process
+        // sequence number. The cursor is an opaque ID, never a path to open.
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
+            let name = entry.map_err(|_| unavailable())?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let parts: Vec<_> = name.split('-').collect();
+            if let ["s", _, stamp, seq] = parts.as_slice()
+                && let (Ok(stamp), Ok(seq)) = (stamp.parse::<u128>(), seq.parse::<u64>())
+            {
+                ids.push((stamp, seq, name.to_owned()));
+            }
+        }
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        let start = match cursor {
+            Some(id) => {
+                ids.iter()
+                    .position(|entry| entry.2 == id)
+                    .ok_or_else(denied)?
+                    + 1
+            }
+            None => 0,
+        };
+        let mut result = Vec::new();
+        let mut next = None;
+        for (index, (_, _, id)) in ids.iter().enumerate().skip(start) {
+            let Ok(path) = session_database(root, SessionAction::Load, id) else {
+                continue;
+            };
+            let Ok((registry, _)) = open_history(&path) else {
+                continue;
+            };
+            let Ok(Some(binding)) = binding::read(&registry) else {
+                continue;
+            };
+            if !binding.matches(id, cwd) {
+                continue;
+            }
+            let model = binding.model;
+            let visible = match binding.access {
+                Access::Anonymous => self.anonymous.contains(&model),
+                Access::Account { profile_id, .. } => self
+                    .grant(&AccountSelector {
+                        provider_id: model.provider_id.clone(),
+                        connection_id: model.connection_id.clone(),
+                        profile_id,
+                    })
+                    .is_ok(),
+            };
+            if !visible {
+                continue;
+            }
+            let title = format!("{} / {}  ({id})", model.provider_id, model.model_id);
+            result.push(SessionInfo::new(id.clone(), cwd.to_path_buf()).title(title));
+            if result.len() == PAGE {
+                if index + 1 < ids.len() {
+                    next = Some(id.clone())
+                }
+                break;
+            }
+        }
+        Ok(ListSessionsResponse::new(result).next_cursor(next))
     }
 
     fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Session> {

@@ -401,6 +401,9 @@ Send one complete choice as the `modelSelection` value on `session/new`.
 Only that explicit selection enables anonymous inference. The provider
 receives your prompts and chat history. The managed launcher grants no tools.
 
+Use `session/list` to find conversations in the launcher's project.
+Follow `nextCursor` for more results. Listing reads local binding metadata
+only. A listed chat can still fail verification when you open it.
 Use `session/load` with the original session ID and working directory.
 The conversation database contains plaintext chat history and a binding to
 the session ID, directory device and inode, provider, connection, protocol,

@@ -4,8 +4,9 @@ use acp::schema::{
     ProtocolVersion,
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
-        LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
-        PromptRequest, PromptResponse,
+        ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
+        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
+        SessionListCapabilities,
     },
 };
 use acp::{Agent, Client, ConnectionTo, Responder};
@@ -35,6 +36,7 @@ const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
 enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
+    List(ListSessionsRequest, Responder<ListSessionsResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
     Manage(management::Request, Responder<serde_json::Value>),
     Prompt(
@@ -50,6 +52,7 @@ impl Command {
         match self {
             Self::Initialize(_, reply) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
+            Self::List(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
             Self::Manage(_, reply) => reply.respond_with_error(error),
             Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
@@ -163,6 +166,7 @@ pub fn serve_with_management(
     let new = tx.clone();
     let load = tx.clone();
     let prompt = tx.clone();
+    let list = tx.clone();
     let providers = tx.clone();
     let status = tx.clone();
     let models = tx.clone();
@@ -184,6 +188,12 @@ pub fn serve_with_management(
         .on_receive_request(
             async move |request: NewSessionRequest, reply, _peer| {
                 submit(&new, Command::New(request, reply))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ListSessionsRequest, reply, _peer| {
+                submit(&list, Command::List(request, reply))
             },
             acp::on_receive_request!(),
         )
@@ -320,6 +330,14 @@ pub fn serve_with_management(
                         initialized = true;
                     }
                     let mut capabilities = AgentCapabilities::new().load_session(restorable);
+                    if management
+                        .as_ref()
+                        .is_some_and(|host| host.can_list_sessions())
+                    {
+                        capabilities = capabilities.session_capabilities(
+                            SessionCapabilities::new().list(SessionListCapabilities::new()),
+                        );
+                    }
                     let managed_selection = management
                         .as_ref()
                         .is_some_and(|host| host.can_create_sessions());
@@ -382,6 +400,26 @@ pub fn serve_with_management(
                         NewSessionResponse::new(id)
                     })
                 };
+                let _ = reply.respond_with_result(result);
+            }
+            Command::List(request, reply) => {
+                let result = (|| {
+                    if !initialized {
+                        return Err(invalid("initialize required"));
+                    }
+                    let host = management
+                        .as_ref()
+                        .filter(|host| host.can_list_sessions())
+                        .ok_or_else(acp::Error::method_not_found)?;
+                    let cwd = match request.cwd {
+                        Some(path) if path.is_absolute() => path,
+                        Some(_) => return Err(invalid("absolute project required")),
+                        None => {
+                            std::env::current_dir().map_err(|_| internal("project unavailable"))?
+                        }
+                    };
+                    host.list_sessions(&cwd, request.cursor.as_deref())
+                })();
                 let _ = reply.respond_with_result(result);
             }
             Command::Load(request, reply, peer) => {
