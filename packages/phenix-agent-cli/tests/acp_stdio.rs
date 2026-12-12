@@ -318,3 +318,228 @@ fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
         1
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
+    const PROFILE: &str = "df1f6b8c-04d9-4c62-9d73-2cdafc3db6b2";
+    let grant = format!("openrouter/api/{PROFILE}=Personal");
+    let mut client = Client::with_args(&[
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "managed",
+        "--credential-store",
+        "keyring",
+        "--grant-account",
+        &grant,
+    ]);
+    let (before, _) = client.request(1, "_phenix/credentials/capabilities", json!({}));
+    assert!(before.get("error").is_some());
+    let (init, _) = client.request(
+        2,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (catalog, _) = client.request(3, "_phenix/providers/list", json!({"scope": "user"}));
+    let providers = catalog["result"]["providers"].as_array().unwrap();
+    let openrouter = providers.iter().find(|p| p["id"] == "openrouter").unwrap();
+    assert_eq!(
+        openrouter["connections"][0]["auth_methods"][0]["kind"],
+        "ApiKey"
+    );
+    let (capabilities, _) = client.request(4, "_phenix/credentials/capabilities", json!({}));
+    let accounts = capabilities["result"]["profiles"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["profile_id"], PROFILE);
+    assert_eq!(accounts[0]["bind_environment"], false);
+    let (denied, _) = client.request(
+        5,
+        "_phenix/credentials/import",
+        json!({
+            "provider_id": "openai",
+            "connection_id": "api",
+            "profile_id": PROFILE,
+            "secret": "fixture-secret-never-log",
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    assert!(!denied.to_string().contains("fixture-secret-never-log"));
+    let (denied, _) = client.request(
+        6,
+        "_phenix/credentials/revoke",
+        json!({
+            "provider_id": "openrouter",
+            "connection_id": "api",
+            "profile_id": "different-account",
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    let (denied, _) = client.request(
+        7,
+        "_phenix/providers/models",
+        json!({
+            "scope": "user",
+            "provider_id": "openrouter",
+            "connection_id": "api",
+            "profile_id": "different-account",
+            "limit": 16,
+        }),
+    );
+    assert!(denied.get("error").is_some());
+    let (session, _) = client.request(8, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    assert!(session.get("error").is_some());
+}
+
+#[test]
+fn ordinary_acp_never_grants_account_management() {
+    let mut client = Client::new("local");
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (denied, _) = client.request(2, "_phenix/credentials/capabilities", json!({}));
+    assert_eq!(denied["error"]["code"], -32601);
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() {
+    use std::os::unix::fs::DirBuilderExt;
+    const SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
+    let root = std::env::temp_dir().join(format!("phenix-managed-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let start = |model: &str| {
+        let grant = format!("ovhcloud-anonymous/api/chat-completions/{model}");
+        let mut client = Client::with_args(&[
+            "run",
+            "--frontend",
+            "acp",
+            "--profile",
+            "managed",
+            "--session-root",
+            root.to_str().unwrap(),
+            "--grant-anonymous-model",
+            &grant,
+        ]);
+        let (init, _) = client.request(
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        );
+        let caps = &init["result"]["agentCapabilities"];
+        assert_eq!(caps["loadSession"], true);
+        assert!(caps["sessionCapabilities"]["list"].is_object());
+        let meta = &caps["_meta"];
+        assert_eq!(meta[SELECTION], true);
+        let offers = meta["io.github.matthis-k.phenix-ai/anonymousModels"]
+            .as_array()
+            .unwrap();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0]["anonymous"], true);
+        assert_eq!(offers[0]["model_id"], model);
+        (client, offers[0].clone())
+    };
+    let (mut client, choice) = start("one/model");
+    let new = |selection: &Value| json!({"cwd": cwd, "mcpServers": [], "_meta": {(SELECTION): selection}});
+    let (grants, _) = client.request(2, "_phenix/credentials/capabilities", json!({}));
+    assert_eq!(grants["result"]["profiles"], json!([]));
+    for field in [
+        "provider_id",
+        "model_id",
+        "protocol_id",
+        "connection_id",
+        "profile_id",
+        "anonymous",
+    ] {
+        let mut forged = choice.clone();
+        forged[field] = json!("foreign");
+        let (reply, _) = client.request(3, "session/new", new(&forged));
+        assert!(reply.get("error").is_some(), "{field} {reply}");
+    }
+    let (created, _) = client.request(4, "session/new", new(&choice));
+    let id = created["result"]["sessionId"].as_str().expect("session");
+    let load = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+    let mut different = load.clone();
+    different["cwd"] = json!(root);
+    let mut override_model = load.clone();
+    override_model["_meta"] = new(&choice)["_meta"].clone();
+    for invalid in [different, override_model] {
+        let (reply, events) = client.request(5, "session/load", invalid);
+        assert!(reply.get("error").is_some() && events.is_empty(), "{reply}");
+    }
+    let (warm, _) = client.request(6, "session/load", load.clone());
+    assert!(warm.get("result").is_some(), "{warm}");
+    drop(client);
+    let (mut wrong, _) = start("other");
+    let (hidden, _) = wrong.request(7, "session/list", json!({"cwd": cwd}));
+    assert_eq!(hidden["result"]["sessions"], json!([]));
+    let (reply, events) = wrong.request(2, "session/load", load.clone());
+    assert!(reply.get("error").is_some() && events.is_empty());
+    drop(wrong);
+    let mut ordinary = Client::with_args(&[
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "local",
+        "--provider",
+        "fake",
+        "--session-root",
+        root.to_str().unwrap(),
+    ]);
+    ordinary.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let (reply, events) = ordinary.request(2, "session/load", load.clone());
+    assert!(reply.get("error").is_some() && events.is_empty());
+    let (old, _) = ordinary.request(3, "session/new", json!({"cwd": cwd, "mcpServers": []}));
+    drop(ordinary);
+    let (mut restarted, _) = start("one/model");
+    let (listed, _) = restarted.request(7, "session/list", json!({"cwd": cwd}));
+    let list = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["sessionId"], id);
+    assert!(list[0]["title"].as_str().unwrap().contains("one/model"));
+    let (foreign, _) = restarted.request(8, "session/list", json!({"cwd": root}));
+    assert_eq!(foreign["result"]["sessions"], json!([]));
+    let (invalid, _) = restarted.request(9, "session/list", json!({"cursor": "../forged"}));
+    assert!(invalid.get("error").is_some());
+    let (loaded, _) = restarted.request(2, "session/load", load.clone());
+    assert!(loaded.get("result").is_some(), "{loaded}");
+    let mut unbound = load;
+    unbound["sessionId"] = old["result"]["sessionId"].clone();
+    let (reply, events) = restarted.request(3, "session/load", unbound);
+    assert!(reply.get("error").is_some() && events.is_empty());
+    // A new conversation can arrive between pages. The cursor must
+    // retain the previous boundary and never duplicate an earlier entry.
+    for index in 0..31 {
+        let (created, _) = restarted.request(index + 10, "session/new", new(&choice));
+        assert!(created.get("result").is_some());
+    }
+    drop(restarted);
+    let (mut paged, _) = start("one/model");
+    let (created, _) = paged.request(2, "session/new", new(&choice));
+    assert!(created.get("result").is_some());
+    let (first, _) = paged.request(3, "session/list", json!({}));
+    assert_eq!(first["result"]["sessions"].as_array().unwrap().len(), 32);
+    let cursor = first["result"]["nextCursor"].as_str().unwrap();
+    let (created, _) = paged.request(4, "session/new", new(&choice));
+    assert!(created.get("result").is_some());
+    let (tail, _) = paged.request(5, "session/list", json!({"cursor": cursor}));
+    assert_eq!(tail["result"]["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["result"]["sessions"][0]["sessionId"], id);
+    assert!(tail["result"].get("nextCursor").is_none());
+    drop(paged);
+    std::fs::remove_dir_all(&root).unwrap();
+}

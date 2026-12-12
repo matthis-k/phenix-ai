@@ -11,7 +11,7 @@ pub fn run(command: RecoveryCommand) -> Result<(), Box<dyn Error + Send + Sync>>
     if path == ":memory:" || !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("recovery requires an existing conversation database").into());
     }
-    let history = super::history(path)?;
+    let (_, history) = super::open_history(path)?;
     let records = history.recoveries()?;
     match command {
         RecoveryCommand::List { .. } => {

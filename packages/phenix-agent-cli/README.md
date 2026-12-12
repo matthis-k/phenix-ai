@@ -321,3 +321,98 @@ Completions tool and SSE format. No support for Responses or Messages native
 protocols is implied. Live calls and billing-source behavior need verification.
 See https://opencode.ai/docs/console/api/inference/ and
 https://opencode.ai/docs/console/go/ for current API details.
+
+
+### Verified credential enrollment
+
+`phenix-agent provider list --details` reports declared connections, protocols
+and verification support, not authenticated accounts or usable model offers.
+
+A native management client may submit exact secret bytes over stdin to
+`phenix-agent provider authenticate --provider openrouter --connection api
+--credential keyring:openrouter.personal`. This stages the proposed key in
+memory and verifies it remotely before replacing the named OS Secret Service
+slot. Rejection, unavailable verification, cancellation, or unsupported
+verification leaves the existing slot unchanged. No environment variable or
+plaintext fallback is needed. A private file slot remains an explicit host
+choice. Only providers declaring a real key verifier can use this operation;
+currently OpenRouter. Successful enrollment is not quota or model entitlement
+proof. A subsequent run selects the exact same credential source.
+
+The managed Neovim launcher uses the native enrollment operation with its
+own account slots. Use `:Phenix auth` to enroll a key in that launcher.
+
+
+### Managed ACP authentication boundary
+
+A trusted launcher may start ACP without a preselected provider, model,
+session root or credential environment variable:
+
+```sh
+phenix-agent run --frontend acp --profile managed \
+  --credential-store keyring \
+  --grant-account openrouter/api/df1f6b8c-04d9-4c62-9d73-2cdafc3db6b2=Personal
+```
+
+The example UUID is illustrative; the real host must supply its own stable
+account UUID. The launcher grants an exact provider/connection/account.
+The runtime derives its keyring slot from that complete identity. The
+existing ACP authentication UI can enumerate only granted actionable
+authentication methods, submit a key, query provider verification and
+remove the local credential. Arbitrary slot names and paths are not
+accepted over ACP. A regular inference launcher has no management grant.
+
+With an additional explicitly granted private `--session-root`, the host
+can compose a new session from a verified account catalog. The existing
+`_phenix/providers/models` request returns paged observations. The standard
+ACP `session/new` request must include
+`_meta["io.github.matthis-k.phenix-ai/modelSelection"]` containing exactly
+`provider_id`, `connection_id`, `profile_id`, `protocol_id`, `model_id`
+and `revision` from that catalog. Stale or unoffered selections are denied.
+The host verifies the exact credential again before composing, and refuses
+a changed credential on subsequent requests. Local credential removal or
+replacement revokes current instances. Remote OAuth and remote key
+revocation remain separate provider operations.
+
+
+For an installed editor launcher, use `--grant-provider openrouter/api`
+instead of hardcoding a UUID. The launcher must grant an existing private
+`--session-root`. Under that root's exclusive lock, Phenix creates/reuses
+one stable local account identity per explicitly granted connection.
+The registry contains UUID metadata only; the secret stays in Secret Service.
+This initially provisions one Personal profile per connection; additional
+independent account identities can be explicitly granted. No automatic
+provider routing or account pool is involved.
+
+### Anonymous model selection and replay
+
+To offer one remote model without a key, run the launcher from your project.
+Use an existing private directory for `--session-root`.
+
+```sh
+phenix-agent run --frontend acp --profile managed --session-root /private/sessions \
+  --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B
+```
+
+You can combine this grant with `--grant-provider openrouter/api --credential-store keyring`.
+ACP advertises the anonymous choices under
+`agentCapabilities._meta["io.github.matthis-k.phenix-ai/anonymousModels"]`.
+Send one complete choice as the `modelSelection` value on `session/new`.
+Only that explicit selection enables anonymous inference. The provider
+receives your prompts and chat history. The managed launcher grants no tools.
+
+Use `session/list` to find conversations in the launcher's project.
+Follow `nextCursor` for more results. Listing reads local binding metadata
+only. A listed chat can still fail verification when you open it.
+Use `session/load` with the original session ID and working directory.
+The conversation database contains plaintext chat history and a binding to
+the session ID, directory device and inode, provider, connection, protocol,
+model and access type. A directory rename on the same filesystem preserves
+this identity. Copying a project requires a new chat.
+
+For keyed chats the host also checks the profile and a random enrollment
+ID, verifies the key again and checks the current model catalog. Each
+successful import writes a new ID together with the key in Secret Service.
+Replacing or clearing the key prevents replay of earlier chats. Re-enter
+keys from older managed previews through `:Phenix auth`. The launcher
+refuses to adopt earlier journals without a binding.

@@ -211,11 +211,20 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     let mut replay = Vec::new();
     session
         .replay("test", |notice| {
-            replay.push(format!("{notice:?}"));
+            replay.push(serde_json::to_value(notice).unwrap());
             Ok(())
         })
         .unwrap();
-    assert!(replay.iter().any(|notice| notice.contains("UNKNOWN")));
+    assert_eq!(replay.len(), 1);
+    let update = &replay[0]["update"];
+    assert_eq!(update["messageId"], format!("recovery:{}", recovery.index));
+    assert_eq!(update["_meta"][RECOVERY], true);
+    assert!(
+        update["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("UNKNOWN")
+    );
     session
         .history
         .acknowledge(

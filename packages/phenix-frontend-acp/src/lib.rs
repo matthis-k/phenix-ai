@@ -21,12 +21,17 @@ use acp::schema::v1::{
 };
 use agent_client_protocol as acp;
 
+mod management;
 #[cfg(test)]
 mod tests;
 mod transport;
-pub use transport::{SessionAction, serve};
+pub use agent_client_protocol::schema::v1::{ListSessionsResponse, SessionInfo};
+pub use agent_client_protocol::{Error as ManagementError, Result as ManagementResult};
+pub use management::{AccountSelector, Management};
+pub use transport::{SessionAction, serve, serve_with_management};
 
 const OWNER: &str = "phenix.frontend.acp";
+const RECOVERY: &str = "io.github.matthis-k.phenix-ai/recovery";
 const INPUT: &str = "acp-sdk-prompt";
 const IMPORT: ImportSpec = ImportSpec::new("prompt", CONTRACTS_PLUGIN, PROMPT_CONTRACT);
 
@@ -109,6 +114,7 @@ pub struct Session {
     history: Conversation,
     turn_number: u64,
     echo_live_user: bool,
+    unavailable: fn(&(dyn std::error::Error + 'static)) -> bool,
     limits: TurnLimits,
 }
 
@@ -119,8 +125,19 @@ impl Session {
             history,
             turn_number: 0,
             echo_live_user: false,
+            unavailable: |_| false,
             limits,
         }
+    }
+
+    /// Let the launcher recognize transient upstream failures without
+    /// exposing error text, provider response bodies or credentials to ACP.
+    pub fn with_unavailability_check(
+        mut self,
+        check: fn(&(dyn std::error::Error + 'static)) -> bool,
+    ) -> Self {
+        self.unavailable = check;
+        self
     }
 
     /// Replay committed history without executing a graph or reading a provider.
@@ -166,11 +183,19 @@ impl Session {
             .recoveries()
             .map_err(|_| internal("recovery load failed"))?
         {
+            // A recovery is a journal notice, never a continuation of the
+            // last answer. Give ordinary ACP clients a message boundary too.
+            let mut meta = serde_json::Map::new();
+            meta.insert(RECOVERY.into(), true.into());
+            let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(recovery.summary())))
+                .message_id(acp::schema::v1::MessageId::new(format!(
+                    "recovery:{}",
+                    recovery.index
+                )))
+                .meta(meta);
             notify(SessionNotification::new(
                 session.to_owned(),
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                    TextContent::new(recovery.summary()),
-                ))),
+                SessionUpdate::AgentMessageChunk(chunk),
             ))?;
         }
         Ok(())
@@ -226,6 +251,10 @@ impl Session {
             match turn.poll().map_err(|error| {
                 match TurnLimitExceeded::from_error(error.as_ref()) {
                     Some(limit) => internal(&limit.to_string()),
+                    None if (self.unavailable)(error.as_ref()) => acp::Error::internal_error()
+                        .data(serde_json::json!({
+                            "format": "phenix.provider.error.v1", "code": "Unavailable",
+                        })),
                     None => internal("agent turn failed"),
                 }
             })? {

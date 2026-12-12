@@ -44,9 +44,21 @@ pub struct RunArgs {
     /// Host composition profile.
     #[arg(long)]
     pub profile: String,
-    /// Provider identity; fake selects the deterministic fixture.
+    /// Provider identity; omitted for managed ACP before model selection.
     #[arg(long)]
-    pub provider: String,
+    pub provider: Option<String>,
+    /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].
+    #[arg(long)]
+    pub grant_account: Vec<String>,
+    /// Provision a stable local account for this trusted PROVIDER/CONNECTION.
+    #[arg(long)]
+    pub grant_provider: Vec<String>,
+    /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed ACP.
+    #[arg(long, requires = "session_root")]
+    pub grant_anonymous_model: Vec<String>,
+    /// Explicit managed credential backend (keyring).
+    #[arg(long)]
+    pub credential_store: Option<String>,
     /// Exact provider connection, required for remote providers.
     #[arg(long)]
     pub connection: Option<String>,
@@ -90,7 +102,18 @@ pub struct ProviderConnection {
 #[derive(Subcommand)]
 pub enum ProviderCommand {
     /// List loaded provider identities.
-    List,
+    List {
+        /// Include connection, protocol and verification support metadata.
+        #[arg(long)]
+        details: bool,
+    },
+    /// Verify a new key from stdin, then save to an explicit writable slot.
+    Authenticate {
+        #[command(flatten)]
+        selection: ProviderConnection,
+        #[command(flatten)]
+        limits: ProviderLimitArgs,
+    },
     /// Request a catalog observation for one protocol.
     Models {
         #[command(flatten)]
@@ -281,7 +304,7 @@ mod tests {
         let Command::Run(args) = cli.command else {
             panic!("expected run");
         };
-        assert_eq!(args.provider, "custom-provider");
+        assert_eq!(args.provider.as_deref(), Some("custom-provider"));
         assert_eq!(args.protocol.as_deref(), Some("custom-protocol"));
         let turn = TurnLimits::from(&args.turn);
         assert_eq!(turn.max_tool_calls, Some(0));

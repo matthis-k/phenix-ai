@@ -46,7 +46,10 @@ must use a trusted root and the same profile/provider configuration. Replay
 reconstructs text chunks from the durable transcript, not the original packet
 timing. Replay tool IDs are deterministic within replay and have a separate
 namespace from live IDs. Interrupted attempts retain the last durable tool
-boundary. Inspect tool-bearing interruptions with `phenix-agent recovery list --database PATH`
+boundary. Each recovery summary has a separate ACP message ID and carries
+`_meta["io.github.matthis-k.phenix-ai/recovery"] = true`. Display it as a
+journal notice, separate from the model's answer.
+Inspect tool-bearing interruptions with `phenix-agent recovery list --database PATH`
 and acknowledge the inspected revision before sending a new prompt.
 
 ACP and native turns share the launcher's [turn limits](../phenix-agent-cli/README.md#turn-limits).

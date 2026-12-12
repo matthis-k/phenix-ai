@@ -1,11 +1,12 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
-use super::{Session, internal, invalid};
+use super::{Session, internal, invalid, management};
 use acp::schema::{
     ProtocolVersion,
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
-        LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
-        PromptRequest, PromptResponse,
+        ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
+        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
+        SessionListCapabilities,
     },
 };
 use acp::{Agent, Client, ConnectionTo, Responder};
@@ -28,12 +29,16 @@ use std::{
 type Peer = ConnectionTo<Client>;
 type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 
+const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
+const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
 const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
 
 enum Command {
     Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
     New(NewSessionRequest, Responder<NewSessionResponse>),
+    List(ListSessionsRequest, Responder<ListSessionsResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
+    Manage(management::Request, Responder<serde_json::Value>),
     Prompt(
         PromptRequest,
         Responder<PromptResponse>,
@@ -47,7 +52,9 @@ impl Command {
         match self {
             Self::Initialize(_, reply) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
+            Self::List(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
+            Self::Manage(_, reply) => reply.respond_with_error(error),
             Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
         }
     }
@@ -140,7 +147,16 @@ fn valid_id(id: &str) -> bool {
 /// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
     restorable: bool,
+    make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+) -> Result<(), CallbackError> {
+    serve_with_management(restorable, make_session, None)
+}
+
+/// Only the trusted launcher installs a management grant.
+pub fn serve_with_management(
+    restorable: bool,
     mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+    mut management: Option<&mut dyn management::Management>,
 ) -> Result<(), CallbackError> {
     let mut worker = JobWorker::new()?;
     let (tx, rx) = sync_channel(16);
@@ -150,6 +166,13 @@ pub fn serve(
     let new = tx.clone();
     let load = tx.clone();
     let prompt = tx.clone();
+    let list = tx.clone();
+    let providers = tx.clone();
+    let status = tx.clone();
+    let models = tx.clone();
+    let capabilities = tx.clone();
+    let import = tx.clone();
+    let revoke = tx.clone();
     let admission = pending.clone();
     let cancellation = pending.clone();
     let on_close = closed.clone();
@@ -169,8 +192,68 @@ pub fn serve(
             acp::on_receive_request!(),
         )
         .on_receive_request(
+            async move |request: ListSessionsRequest, reply, _peer| {
+                submit(&list, Command::List(request, reply))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |request: LoadSessionRequest, reply, peer| {
                 submit(&load, Command::Load(request, reply, peer))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderList, reply, _peer| {
+                submit(
+                    &providers,
+                    Command::Manage(management::Request::Providers(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderStatus, reply, _peer| {
+                submit(
+                    &status,
+                    Command::Manage(management::Request::Status(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::ProviderModels, reply, _peer| {
+                submit(
+                    &models,
+                    Command::Manage(management::Request::Models(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_request: management::Capabilities, reply, _peer| {
+                submit(
+                    &capabilities,
+                    Command::Manage(management::Request::Capabilities, reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::Import, reply, _peer| {
+                submit(
+                    &import,
+                    Command::Manage(management::Request::Import(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::Revoke, reply, _peer| {
+                submit(
+                    &revoke,
+                    Command::Manage(management::Request::Revoke(request), reply),
+                )
             },
             acp::on_receive_request!(),
         )
@@ -247,12 +330,33 @@ pub fn serve(
                         initialized = true;
                     }
                     let mut capabilities = AgentCapabilities::new().load_session(restorable);
-                    if echo_live_user {
-                        capabilities.meta = Some(
-                            [(LIVE_USER_MESSAGE.into(), true.into())]
-                                .into_iter()
-                                .collect(),
+                    if management
+                        .as_ref()
+                        .is_some_and(|host| host.can_list_sessions())
+                    {
+                        capabilities = capabilities.session_capabilities(
+                            SessionCapabilities::new().list(SessionListCapabilities::new()),
                         );
+                    }
+                    let managed_selection = management
+                        .as_ref()
+                        .is_some_and(|host| host.can_create_sessions());
+                    if echo_live_user || managed_selection {
+                        capabilities.meta = Some(Default::default());
+                        if let Some(meta) = capabilities.meta.as_mut() {
+                            if echo_live_user {
+                                meta.insert(LIVE_USER_MESSAGE.into(), true.into());
+                            }
+                            if managed_selection {
+                                meta.insert(MODEL_SELECTION.into(), true.into());
+                                if let Some(host) = management.as_ref() {
+                                    let models = host.anonymous_models();
+                                    if !models.is_empty() {
+                                        meta.insert(ANONYMOUS_MODELS.into(), models.into());
+                                    }
+                                }
+                            }
+                        }
                     }
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(capabilities))
@@ -275,14 +379,47 @@ pub fn serve(
                 } else {
                     next += 1;
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
-                    make_session(SessionAction::Create, &id, &request.cwd)
-                        .map_err(|_| internal("session creation failed"))
-                        .map(|mut session| {
-                            session.echo_live_user = echo_live_user;
-                            sessions.insert(id.clone(), session);
-                            NewSessionResponse::new(id)
-                        })
+                    let session = if let Some(host) = management.as_deref_mut() {
+                        let selection = request
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(MODEL_SELECTION))
+                            .cloned()
+                            .ok_or_else(|| {
+                                invalid("explicit account and model selection required")
+                            });
+                        selection
+                            .and_then(|selection| host.create_session(&id, &request.cwd, selection))
+                    } else {
+                        make_session(SessionAction::Create, &id, &request.cwd)
+                            .map_err(|_| internal("session creation failed"))
+                    };
+                    session.map(|mut session| {
+                        session.echo_live_user = echo_live_user;
+                        sessions.insert(id.clone(), session);
+                        NewSessionResponse::new(id)
+                    })
                 };
+                let _ = reply.respond_with_result(result);
+            }
+            Command::List(request, reply) => {
+                let result = (|| {
+                    if !initialized {
+                        return Err(invalid("initialize required"));
+                    }
+                    let host = management
+                        .as_ref()
+                        .filter(|host| host.can_list_sessions())
+                        .ok_or_else(acp::Error::method_not_found)?;
+                    let cwd = match request.cwd {
+                        Some(path) if path.is_absolute() => path,
+                        Some(_) => return Err(invalid("absolute project required")),
+                        None => {
+                            std::env::current_dir().map_err(|_| internal("project unavailable"))?
+                        }
+                    };
+                    host.list_sessions(&cwd, request.cursor.as_deref())
+                })();
                 let _ = reply.respond_with_result(result);
             }
             Command::Load(request, reply, peer) => {
@@ -297,20 +434,40 @@ pub fn serve(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
-                    if let Some(session) = sessions.get(&id) {
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                    } else {
-                        if sessions.len() >= 32 {
-                            return Err(invalid("session limit"));
-                        }
-                        let mut session = make_session(SessionAction::Load, &id, &request.cwd)
-                            .map_err(|_| invalid("session unavailable"))?;
-                        session.echo_live_user = echo_live_user;
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                        sessions.insert(id, session);
+                    if !sessions.contains_key(&id) && sessions.len() >= 32 {
+                        return Err(invalid("session limit"));
                     }
+                    let mut session = if let Some(host) = management.as_deref_mut() {
+                        if request
+                            .meta
+                            .as_ref()
+                            .is_some_and(|meta| meta.contains_key(MODEL_SELECTION))
+                        {
+                            return Err(invalid("session/load cannot change model selection"));
+                        }
+                        host.load_session(&id, &request.cwd)?
+                    } else if let Some(session) = sessions.get(&id) {
+                        session.replay(&id, |update| peer.send_notification(update))?;
+                        return Ok(LoadSessionResponse::new());
+                    } else {
+                        make_session(SessionAction::Load, &id, &request.cwd)
+                            .map_err(|_| invalid("session unavailable"))?
+                    };
+                    session.echo_live_user = echo_live_user;
+                    session.replay(&id, |update| peer.send_notification(update))?;
+                    sessions.insert(id, session);
                     Ok(LoadSessionResponse::new())
                 })();
+                let _ = reply.respond_with_result(result);
+            }
+            Command::Manage(request, reply) => {
+                let result = if !initialized {
+                    Err(invalid("initialize required"))
+                } else if let Some(host) = management.as_deref_mut() {
+                    request.dispatch(host)
+                } else {
+                    Err(acp::Error::method_not_found())
+                };
                 let _ = reply.respond_with_result(result);
             }
             Command::Prompt(request, reply, peer, flag) => {

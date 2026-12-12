@@ -1,0 +1,837 @@
+//! Native account grants for the ACP management host. A selector supplied
+//! by the peer never creates a grant or chooses a secret storage path.
+use crate::{
+    LocalFiles,
+    binding::{self, Access, Binding, Model},
+    chat_host, credentials, open_history, providers, session_database,
+};
+use phenix_agent::{frontend::TurnLimits, harness::Composition};
+use phenix_credentials::{SecretError, SecretSource, SecretStore};
+use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
+use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
+use phenix_provider::{
+    AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    error::Error,
+    io,
+    sync::Arc,
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+type LaunchError = Box<dyn Error + Send + Sync>;
+
+struct Grant {
+    selector: AccountSelector,
+    identity: AccountIdentity,
+    factory: ProviderFactory,
+    slot: Arc<dyn SecretStore>,
+}
+
+struct Catalog {
+    revision: u64,
+    models: Vec<Value>,
+    source: Arc<PinnedSecret>,
+}
+
+pub struct Host {
+    grants: Vec<Grant>,
+    limits: Limits,
+    revision: u64,
+    catalogs: BTreeMap<String, Catalog>,
+    sessions: Option<(PathBuf, TurnLimits)>,
+    anonymous: Vec<Model>,
+    instances: BTreeMap<String, ProviderInstance>,
+}
+
+// Save the random enrollment ID and key together in the same encrypted
+// keyring item. Only the ID goes in the journal. A new enrollment, even
+// of the same bytes, must never authorize an earlier conversation.
+fn save_enrollment(slot: &dyn SecretStore, key: Zeroizing<String>) -> Result<(), SecretError> {
+    slot.save(Zeroizing::new(format!(
+        "{}\n{}",
+        Uuid::new_v4(),
+        key.as_str()
+    )))
+}
+
+struct PinnedSecret {
+    slot: Arc<dyn SecretStore>,
+    enrollment: Uuid,
+    expected: Zeroizing<String>,
+}
+
+impl PinnedSecret {
+    fn new(slot: Arc<dyn SecretStore>) -> Result<Self, SecretError> {
+        let expected = slot.load()?;
+        let (id, key) = expected.split_once('\n').ok_or(SecretError::Unavailable)?;
+        let enrollment = Uuid::parse_str(id).map_err(|_| SecretError::Unavailable)?;
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(SecretError::Unavailable);
+        }
+        Ok(Self {
+            slot,
+            enrollment,
+            expected,
+        })
+    }
+}
+
+impl SecretSource for PinnedSecret {
+    fn load(&self) -> Result<Zeroizing<String>, SecretError> {
+        let current = self.slot.load()?;
+        if current.as_str() != self.expected.as_str() {
+            return Err(SecretError::Unavailable);
+        }
+        let (_, key) = current.split_once('\n').ok_or(SecretError::Unavailable)?;
+        Ok(Zeroizing::new(key.to_owned()))
+    }
+}
+
+fn anonymous_grant(spec: &str) -> Result<Model, LaunchError> {
+    let parts: Vec<_> = spec.splitn(4, '/').collect();
+    let [provider, connection, protocol, model] = parts.as_slice() else {
+        return Err(io::Error::other("expected PROVIDER/CONNECTION/PROTOCOL/MODEL").into());
+    };
+    let factory = providers::select(provider, connection)
+        .ok_or_else(|| io::Error::other("unknown anonymous connection"))?;
+    if factory.requires_credential()
+        || !factory.protocol_ids().any(|id| id == *protocol)
+        || model.is_empty()
+        || model.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(io::Error::other("invalid anonymous model grant").into());
+    }
+    Ok(Model {
+        provider_id: (*provider).into(),
+        connection_id: (*connection).into(),
+        protocol_id: (*protocol).into(),
+        model_id: (*model).into(),
+    })
+}
+
+fn anonymous_offer(model: &Model) -> Value {
+    json!({
+        "anonymous": true, "provider_id": model.provider_id,
+        "connection_id": model.connection_id, "protocol_id": model.protocol_id,
+        "model_id": model.model_id,
+    })
+}
+
+fn denied() -> ManagementError {
+    ManagementError::invalid_params().data("account not authorized by launcher")
+}
+
+fn unavailable() -> ManagementError {
+    ManagementError::invalid_params().data(json!({
+        "format": "phenix.provider.error.v1", "code": "Unavailable",
+    }))
+}
+
+/// Called only under the private launcher root lock. Persist non-secret UUID
+/// metadata; the OS keyring remains the exclusive secret store.
+#[cfg(unix)]
+pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, LaunchError> {
+    use std::{
+        fs::{self, DirBuilder, OpenOptions},
+        io::{Read, Write},
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    };
+
+    let directory = root.join(".accounts");
+    match DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("account registry must be private").into());
+    }
+    let mut accounts = Vec::new();
+    let mut seen = HashSet::new();
+    for spec in specs {
+        let (provider, connection) = spec
+            .split_once('/')
+            .ok_or_else(|| io::Error::other("expected PROVIDER/CONNECTION"))?;
+        let selector = AccountSelector {
+            provider_id: provider.into(),
+            connection_id: connection.into(),
+            profile_id: "provision".into(),
+        };
+        if !selector.valid() || !seen.insert(spec) {
+            return Err(io::Error::other("invalid or duplicate provider grant").into());
+        }
+        let factory = providers::select(provider, connection)
+            .ok_or_else(|| io::Error::other("unknown provider connection"))?;
+        if !factory.requires_credential() || !factory.supports_credential_verification() {
+            return Err(io::Error::other("provider has no verified key enrollment").into());
+        }
+        let path = directory.join(format!("{provider}.{connection}.uuid"));
+        let id = match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.is_file()
+                    || metadata.permissions().mode() & 0o077 != 0
+                    || metadata.len() != 36
+                {
+                    return Err(io::Error::other("invalid account registry entry").into());
+                }
+                let mut value = String::new();
+                fs::File::open(&path)?.take(37).read_to_string(&mut value)?;
+                let id = AccountId::parse(&value)?;
+                if value != id.as_uuid().to_string() {
+                    return Err(io::Error::other("invalid account registry identity").into());
+                }
+                id
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let id = AccountId::generate();
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)?;
+                file.write_all(id.as_uuid().to_string().as_bytes())?;
+                file.sync_all()?;
+                id
+            }
+            Err(error) => return Err(error.into()),
+        };
+        accounts.push(format!("{provider}/{connection}/{}=Personal", id.as_uuid()));
+    }
+    Ok(accounts)
+}
+
+#[cfg(not(unix))]
+pub fn provision_accounts(_: &Path, _: &[String]) -> Result<Vec<String>, LaunchError> {
+    Err(io::Error::other("private account registry requires Unix").into())
+}
+
+impl Host {
+    /// Each grant names an exact UUID chosen by the trusted launcher.
+    /// Keyring names are host-derived, not client-controlled.
+    pub fn new(
+        backend: Option<&str>,
+        specs: &[String],
+        anonymous_specs: &[String],
+        limits: Limits,
+    ) -> Result<Self, LaunchError> {
+        if backend.is_some_and(|kind| kind != "keyring")
+            || (!specs.is_empty() && backend.is_none())
+            || (specs.is_empty() && anonymous_specs.is_empty())
+        {
+            return Err(io::Error::other(
+                "managed ACP requires a keyring account or anonymous model grant",
+            )
+            .into());
+        }
+        let mut anonymous = Vec::new();
+        for spec in anonymous_specs {
+            let model = anonymous_grant(spec)?;
+            if anonymous.contains(&model) {
+                return Err(io::Error::other("duplicate anonymous model grant").into());
+            }
+            anonymous.push(model);
+        }
+        let mut grants = Vec::new();
+        let mut seen = HashSet::new();
+        for spec in specs {
+            let (selector, label) = spec
+                .split_once('=')
+                .map_or((spec.as_str(), None), |(selector, label)| {
+                    (selector, Some(label))
+                });
+            let parts: Vec<_> = selector.split('/').collect();
+            let [provider, connection, profile] = parts.as_slice() else {
+                return Err(io::Error::other("expected PROVIDER/CONNECTION/UUID[=LABEL]").into());
+            };
+            let id = AccountId::parse(profile)?;
+            let profile_id = id.as_uuid().to_string();
+            let selector = AccountSelector {
+                provider_id: (*provider).into(),
+                connection_id: (*connection).into(),
+                profile_id: profile_id.clone(),
+            };
+            if !selector.valid() || !seen.insert(id) {
+                return Err(io::Error::other("invalid or duplicate account grant").into());
+            }
+            if label.is_some_and(|label| {
+                label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control)
+            }) {
+                return Err(io::Error::other("invalid account label").into());
+            }
+            let factory = providers::select(provider, connection)
+                .ok_or_else(|| io::Error::other("unknown provider connection"))?;
+            if !factory.requires_credential() || !factory.supports_credential_verification() {
+                return Err(io::Error::other("provider has no verified key enrollment").into());
+            }
+            let slot = credentials::store(&format!(
+                "keyring:fbp.account.{provider}.{connection}.{profile_id}"
+            ))?;
+            grants.push(Grant {
+                selector,
+                identity: AccountIdentity {
+                    id,
+                    label: label.map(str::to_owned),
+                },
+                factory,
+                slot,
+            });
+        }
+        Ok(Self {
+            grants,
+            limits,
+            revision: 0,
+            catalogs: BTreeMap::new(),
+            sessions: None,
+            instances: BTreeMap::new(),
+            anonymous,
+        })
+    }
+
+    pub fn enable_sessions(&mut self, root: PathBuf, limits: TurnLimits) {
+        self.sessions = Some((root, limits));
+    }
+
+    fn invalidate(&mut self, profile: &str) {
+        self.catalogs.remove(profile);
+        self.instances.retain(|_, instance| {
+            if instance.account().id.as_uuid().to_string() == profile {
+                instance.revoke();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn grant(&self, selector: &AccountSelector) -> ManagementResult<&Grant> {
+        self.grants
+            .iter()
+            .find(|grant| &grant.selector == selector)
+            .ok_or_else(denied)
+    }
+
+    fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
+        PinnedSecret::new(grant.slot.clone())
+            .map(Arc::new)
+            .map_err(|_| unavailable())
+    }
+
+    fn verified_instance(
+        &self,
+        grant: &Grant,
+        source: Arc<PinnedSecret>,
+    ) -> ManagementResult<ProviderInstance> {
+        // Verify the exact bytes attached to the observation. A changed
+        // slot fails closed instead of changing the selected account.
+        let instance = grant
+            .factory
+            .authorize(providers::plugins(), grant.identity.clone(), source)
+            .map_err(|_| unavailable())?;
+        match instance.verify_credentials(providers::plugins(), self.limits, || false) {
+            Ok(CredentialVerification::Accepted) => Ok(instance),
+            _ => {
+                instance.revoke();
+                Err(unavailable())
+            }
+        }
+    }
+
+    fn verified(&self, grant: &Grant) -> bool {
+        Self::pinned_source(grant)
+            .and_then(|source| self.verified_instance(grant, source))
+            .map(|instance| instance.revoke())
+            .is_ok()
+    }
+}
+
+impl Host {
+    pub fn can_resume(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn anonymous_instance(&self, model: &Model) -> ManagementResult<ProviderInstance> {
+        if !self.anonymous.contains(model) {
+            return Err(denied());
+        }
+        let factory =
+            providers::select(&model.provider_id, &model.connection_id).ok_or_else(denied)?;
+        crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
+    }
+
+    fn select_account(
+        &self,
+        mut selection: Value,
+    ) -> ManagementResult<(Model, Access, ProviderInstance)> {
+        let object = selection.as_object_mut().ok_or_else(denied)?;
+        let profile_id = object
+            .remove("profile_id")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(denied)?;
+        let revision = object
+            .remove("revision")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(denied)?;
+        let model: Model = serde_json::from_value(selection).map_err(|_| denied())?;
+        let grant = self.grant(&AccountSelector {
+            provider_id: model.provider_id.clone(),
+            connection_id: model.connection_id.clone(),
+            profile_id: profile_id.clone(),
+        })?;
+        let catalog = self.catalogs.get(&profile_id).ok_or_else(denied)?;
+        if revision != catalog.revision
+            || !catalog.models.iter().any(|entry| {
+                entry["id"] == model.model_id
+                    && entry["protocol_id"] == model.protocol_id
+                    && entry["selectable"] == true
+            })
+        {
+            return Err(denied());
+        }
+        let instance = self.verified_instance(grant, catalog.source.clone())?;
+        Ok((
+            model,
+            Access::Account {
+                profile_id,
+                enrollment: catalog.source.enrollment,
+            },
+            instance,
+        ))
+    }
+
+    fn compose(
+        &mut self,
+        id: &str,
+        conversation: phenix_agent::conversation::Conversation,
+        model: &Model,
+        instance: ProviderInstance,
+    ) -> ManagementResult<Session> {
+        let (_, limits) = self.sessions.as_ref().ok_or_else(denied)?;
+        let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
+        let host = chat_host(
+            &instance,
+            &conversation,
+            &model.protocol_id,
+            &model.model_id,
+            &files,
+            Composition {
+                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                ..Default::default()
+            },
+            self.limits,
+        )
+        .map_err(|_| unavailable())?;
+        if let Some(previous) = self.instances.insert(id.into(), instance) {
+            previous.revoke();
+        }
+        Ok(Session::new(host, conversation, *limits)
+            .with_unavailability_check(crate::upstream_unavailable))
+    }
+}
+
+impl Management for Host {
+    fn can_create_sessions(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn providers(&mut self) -> ManagementResult<Value> {
+        let descriptions = providers::descriptions().map_err(|_| unavailable())?;
+        let mut entries = Vec::new();
+        for provider in descriptions.as_array().ok_or_else(unavailable)? {
+            let id = provider["id"].as_str().ok_or_else(unavailable)?;
+            let mut connections = Vec::new();
+            for connection in provider["connections"].as_array().ok_or_else(unavailable)? {
+                let connection_id = connection["id"].as_str().ok_or_else(unavailable)?;
+                let granted = self.grants.iter().any(|grant| {
+                    grant.selector.provider_id == id
+                        && grant.selector.connection_id == connection_id
+                });
+                let auth = if granted {
+                    json!([{"id": "api-key", "label": "API key", "kind": "ApiKey"}])
+                } else {
+                    json!([])
+                };
+                connections.push(json!({
+                    "id": connection_id,
+                    "label": connection_id,
+                    "auth_methods": auth,
+                    "protocols": connection["protocols"],
+                }));
+            }
+            entries.push(json!({
+                "id": id,
+                "label": id,
+                "connections": connections,
+            }));
+        }
+        // The launcher loads an immutable catalog for this process.
+        Ok(json!({"revision": 1, "providers": entries}))
+    }
+
+    fn capabilities(&mut self) -> ManagementResult<Value> {
+        let profiles: Vec<_> = self
+            .grants
+            .iter()
+            .map(|grant| {
+                json!({
+                    "provider_id": grant.selector.provider_id,
+                    "connection_id": grant.selector.connection_id,
+                    "profile_id": grant.selector.profile_id,
+                    "import": true,
+                    "revoke": true,
+                    "bind_environment": false,
+                })
+            })
+            .collect();
+        Ok(json!({"profiles": profiles}))
+    }
+
+    fn status(&mut self, provider: &str, connection: &str) -> ManagementResult<Value> {
+        let profiles: Vec<_> = self
+            .grants
+            .iter()
+            .filter(|grant| {
+                grant.selector.provider_id == provider && grant.selector.connection_id == connection
+            })
+            .map(|grant| {
+                let status = if self.verified(grant) {
+                    json!("Authenticated")
+                } else {
+                    json!({"Unavailable": {"reason": "No currently verified credential"}})
+                };
+                json!({
+                    "id": grant.selector.profile_id,
+                    "label": grant.identity.label.as_deref().unwrap_or(&grant.selector.profile_id),
+                    "method_id": "api-key",
+                    "status": status,
+                })
+            })
+            .collect();
+        if profiles.is_empty() {
+            return Err(denied());
+        }
+        Ok(json!({
+            "provider_id": provider,
+            "connection_id": connection,
+            "profiles": profiles,
+        }))
+    }
+
+    fn models(
+        &mut self,
+        account: AccountSelector,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> ManagementResult<Value> {
+        let grant = self.grant(&account)?;
+        let offset = if let Some(cursor) = cursor {
+            let (revision, offset) = cursor.split_once(':').ok_or_else(denied)?;
+            let revision: u64 = revision.parse().map_err(|_| denied())?;
+            let offset: usize = offset.parse().map_err(|_| denied())?;
+            let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
+            if revision != catalog.revision || offset == 0 || offset >= catalog.models.len() {
+                return Err(denied());
+            }
+            catalog.source.load().map_err(|_| unavailable())?;
+            offset
+        } else {
+            let source = Self::pinned_source(grant)?;
+            let instance = self.verified_instance(grant, source.clone())?;
+            let result = (|| -> ManagementResult<Vec<Value>> {
+                let mut models = Vec::new();
+                for protocol in grant.factory.protocol_ids() {
+                    let catalog = instance
+                        .discover(providers::plugins(), protocol, self.limits, || false)
+                        .map_err(|_| unavailable())?;
+                    for model in catalog.models {
+                        models.push(json!({
+                            "id": model,
+                            "label": model,
+                            "connection_id": account.connection_id,
+                            "protocol_id": protocol,
+                            "endpoint_id": account.connection_id,
+                            "selectable": self.sessions.is_some(),
+                            "origin": "Discovered",
+                        }));
+                    }
+                }
+                Ok(models)
+            })();
+            instance.revoke();
+            let models = result?;
+            self.revision = self.revision.checked_add(1).ok_or_else(unavailable)?;
+            self.catalogs.insert(
+                account.profile_id.clone(),
+                Catalog {
+                    revision: self.revision,
+                    models,
+                    source,
+                },
+            );
+            0
+        };
+        let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
+        let end = offset.saturating_add(limit).min(catalog.models.len());
+        let next_cursor =
+            (end < catalog.models.len()).then(|| format!("{}:{end}", catalog.revision));
+        Ok(json!({
+            "profile_id": account.profile_id,
+            "revision": catalog.revision,
+            "models": &catalog.models[offset..end],
+            "next_cursor": next_cursor,
+        }))
+    }
+
+    fn import(
+        &mut self,
+        account: AccountSelector,
+        secret: Zeroizing<String>,
+    ) -> ManagementResult<Value> {
+        let grant = self.grant(&account)?;
+        match credentials::enroll(
+            providers::plugins(),
+            &grant.factory,
+            grant.identity.clone(),
+            |key| save_enrollment(grant.slot.as_ref(), key),
+            secret,
+            self.limits,
+            || false,
+        )
+        .map_err(|_| unavailable())?
+        {
+            CredentialVerification::Accepted => {
+                self.invalidate(&account.profile_id);
+                Ok(json!({"ok": true}))
+            }
+            CredentialVerification::Rejected => {
+                Err(ManagementError::invalid_params().data(json!({
+                    "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+                })))
+            }
+            CredentialVerification::Unsupported => Err(unavailable()),
+        }
+    }
+
+    fn anonymous_models(&self) -> Vec<Value> {
+        self.anonymous.iter().map(anonymous_offer).collect()
+    }
+
+    fn create_session(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        selection: Value,
+    ) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let (model, access, instance) = if selection.get("anonymous").is_some() {
+            let model = self
+                .anonymous
+                .iter()
+                .find(|model| anonymous_offer(model) == selection)
+                .ok_or_else(denied)?;
+            (
+                model.clone(),
+                Access::Anonymous,
+                self.anonymous_instance(model)?,
+            )
+        } else {
+            self.select_account(selection)?
+        };
+        let binding = Binding::new(id, cwd, model, access).map_err(|_| denied())?;
+        let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
+        binding::create(&registry, &binding).map_err(|_| unavailable())?;
+        self.compose(id, conversation, &binding.model, instance)
+    }
+
+    fn can_list_sessions(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn list_sessions(
+        &self,
+        cwd: &Path,
+        cursor: Option<&str>,
+    ) -> ManagementResult<ListSessionsResponse> {
+        const PAGE: usize = 32;
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        // Session IDs contain the creation timestamp followed by the process
+        // sequence number. The cursor is an opaque ID, never a path to open.
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
+            let name = entry.map_err(|_| unavailable())?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let parts: Vec<_> = name.split('-').collect();
+            if let ["s", _, stamp, seq] = parts.as_slice()
+                && let (Ok(stamp), Ok(seq)) = (stamp.parse::<u128>(), seq.parse::<u64>())
+            {
+                ids.push((stamp, seq, name.to_owned()));
+            }
+        }
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        let start = match cursor {
+            Some(id) => {
+                ids.iter()
+                    .position(|entry| entry.2 == id)
+                    .ok_or_else(denied)?
+                    + 1
+            }
+            None => 0,
+        };
+        let mut result = Vec::new();
+        let mut next = None;
+        for (index, (_, _, id)) in ids.iter().enumerate().skip(start) {
+            let Ok(path) = session_database(root, SessionAction::Load, id) else {
+                continue;
+            };
+            let Ok((registry, _)) = open_history(&path) else {
+                continue;
+            };
+            let Ok(Some(binding)) = binding::read(&registry) else {
+                continue;
+            };
+            if !binding.matches(id, cwd) {
+                continue;
+            }
+            let model = binding.model;
+            let visible = match binding.access {
+                Access::Anonymous => self.anonymous.contains(&model),
+                Access::Account { profile_id, .. } => self
+                    .grant(&AccountSelector {
+                        provider_id: model.provider_id.clone(),
+                        connection_id: model.connection_id.clone(),
+                        profile_id,
+                    })
+                    .is_ok(),
+            };
+            if !visible {
+                continue;
+            }
+            let title = format!("{} / {}  ({id})", model.provider_id, model.model_id);
+            result.push(SessionInfo::new(id.clone(), cwd.to_path_buf()).title(title));
+            if result.len() == PAGE {
+                if index + 1 < ids.len() {
+                    next = Some(id.clone())
+                }
+                break;
+            }
+        }
+        Ok(ListSessionsResponse::new(result).next_cursor(next))
+    }
+
+    fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
+        let binding = binding::read(&registry)
+            .map_err(|_| denied())?
+            .filter(|value| value.matches(id, cwd))
+            .ok_or_else(denied)?;
+        let model = &binding.model;
+        let instance = match binding.access {
+            Access::Anonymous => self.anonymous_instance(model)?,
+            Access::Account {
+                profile_id,
+                enrollment,
+            } => {
+                let grant = self.grant(&AccountSelector {
+                    provider_id: model.provider_id.clone(),
+                    connection_id: model.connection_id.clone(),
+                    profile_id,
+                })?;
+                let source = Self::pinned_source(grant)?;
+                if source.enrollment != enrollment {
+                    return Err(denied());
+                }
+                let instance = self.verified_instance(grant, source)?;
+                let catalog = instance
+                    .discover(
+                        providers::plugins(),
+                        &model.protocol_id,
+                        self.limits,
+                        || false,
+                    )
+                    .map_err(|_| unavailable())?;
+                if !catalog.models.contains(&model.model_id) {
+                    return Err(denied());
+                }
+                instance
+            }
+        };
+        self.compose(id, conversation, model, instance)
+    }
+
+    fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
+        let grant = self.grant(&account)?;
+        grant.slot.clear().map_err(|_| unavailable())?;
+        self.invalidate(&account.profile_id);
+        // API key removal is local only; it is not provider-side revocation.
+        Ok(json!({"ok": true}))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn anonymous_grants_never_downgrade_keyed_connections() {
+        for spec in [
+            "openrouter/api/chat-completions/model",
+            "ovhcloud-anonymous/api/unknown/model",
+            "ovhcloud-anonymous/api/chat-completions/",
+            "ovhcloud-anonymous/api/chat-completions/bad name",
+            "ovhcloud-anonymous/unknown/chat-completions/model",
+        ] {
+            assert!(anonymous_grant(spec).is_err());
+        }
+    }
+
+    #[test]
+    fn pinned_credentials_never_follow_slot_replacement_or_removal() {
+        let slot = Arc::new(phenix_credentials::MemorySecret::new(Zeroizing::new(
+            "original".into(),
+        )));
+        assert!(PinnedSecret::new(slot.clone()).is_err());
+        save_enrollment(slot.as_ref(), Zeroizing::new("original".into())).unwrap();
+        let source = PinnedSecret::new(slot.clone()).unwrap();
+        assert_eq!(source.load().unwrap().as_str(), "original");
+        save_enrollment(slot.as_ref(), Zeroizing::new("original".into())).unwrap();
+        assert!(source.load().is_err());
+        let next = PinnedSecret::new(slot.clone()).unwrap();
+        assert_ne!(next.enrollment, source.enrollment);
+        save_enrollment(slot.as_ref(), Zeroizing::new("other-account".into())).unwrap();
+        assert!(next.load().is_err());
+        slot.clear().unwrap();
+        assert!(source.load().is_err());
+    }
+
+    #[test]
+    fn provisioned_account_identity_survives_restart_and_corruption_fails_closed() {
+        let root = std::env::temp_dir().join(format!(
+            "phenix-managed-registry-{}",
+            AccountId::generate().as_uuid()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let _lock = crate::lock_session_root(&root).unwrap();
+        let specs = vec!["openrouter/api".into()];
+        let first = provision_accounts(&root, &specs).unwrap();
+        let second = provision_accounts(&root, &specs).unwrap();
+        assert_eq!(first, second);
+        assert!(provision_accounts(&root, &["openai/api".into()]).is_err());
+        let registry = root.join(".accounts/openrouter.api.uuid");
+        std::fs::write(&registry, "invalid").unwrap();
+        assert!(provision_accounts(&root, &specs).is_err());
+        drop(_lock);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
