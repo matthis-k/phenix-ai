@@ -53,6 +53,9 @@ pub struct RunArgs {
     /// Provision a stable local account for this trusted PROVIDER/CONNECTION.
     #[arg(long)]
     pub grant_provider: Vec<String>,
+    /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed ACP.
+    #[arg(long, requires = "session_root")]
+    pub grant_anonymous_model: Vec<String>,
     /// Explicit managed credential backend (keyring).
     #[arg(long)]
     pub credential_store: Option<String>,

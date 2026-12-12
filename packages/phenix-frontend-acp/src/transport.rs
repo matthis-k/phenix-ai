@@ -28,6 +28,8 @@ use std::{
 type Peer = ConnectionTo<Client>;
 type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 
+const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
+const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
 const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
 
 enum Command {
@@ -328,10 +330,13 @@ pub fn serve_with_management(
                                 meta.insert(LIVE_USER_MESSAGE.into(), true.into());
                             }
                             if managed_selection {
-                                meta.insert(
-                                    "io.github.matthis-k.phenix-ai/modelSelection".into(),
-                                    true.into(),
-                                );
+                                meta.insert(MODEL_SELECTION.into(), true.into());
+                                if let Some(host) = management.as_ref() {
+                                    let models = host.anonymous_models();
+                                    if !models.is_empty() {
+                                        meta.insert(ANONYMOUS_MODELS.into(), models.into());
+                                    }
+                                }
                             }
                         }
                     }
@@ -360,9 +365,7 @@ pub fn serve_with_management(
                         let selection = request
                             .meta
                             .as_ref()
-                            .and_then(|meta| {
-                                meta.get("io.github.matthis-k.phenix-ai/modelSelection")
-                            })
+                            .and_then(|meta| meta.get(MODEL_SELECTION))
                             .cloned()
                             .ok_or_else(|| {
                                 invalid("explicit account and model selection required")
@@ -393,18 +396,28 @@ pub fn serve_with_management(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
-                    if let Some(session) = sessions.get(&id) {
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                    } else {
-                        if sessions.len() >= 32 {
-                            return Err(invalid("session limit"));
-                        }
-                        let mut session = make_session(SessionAction::Load, &id, &request.cwd)
-                            .map_err(|_| invalid("session unavailable"))?;
-                        session.echo_live_user = echo_live_user;
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                        sessions.insert(id, session);
+                    if !sessions.contains_key(&id) && sessions.len() >= 32 {
+                        return Err(invalid("session limit"));
                     }
+                    let mut session = if let Some(host) = management.as_deref_mut() {
+                        if request
+                            .meta
+                            .as_ref()
+                            .is_some_and(|meta| meta.contains_key(MODEL_SELECTION))
+                        {
+                            return Err(invalid("session/load cannot change model selection"));
+                        }
+                        host.load_session(&id, &request.cwd)?
+                    } else if let Some(session) = sessions.get(&id) {
+                        session.replay(&id, |update| peer.send_notification(update))?;
+                        return Ok(LoadSessionResponse::new());
+                    } else {
+                        make_session(SessionAction::Load, &id, &request.cwd)
+                            .map_err(|_| invalid("session unavailable"))?
+                    };
+                    session.echo_live_user = echo_live_user;
+                    session.replay(&id, |update| peer.send_notification(update))?;
+                    sessions.insert(id, session);
                     Ok(LoadSessionResponse::new())
                 })();
                 let _ = reply.respond_with_result(result);

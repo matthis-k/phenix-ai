@@ -1,9 +1,14 @@
 //! Native account grants for the ACP management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
-use crate::{LocalFiles, chat_host, credentials, providers, session_history};
+use crate::{
+    LocalFiles,
+    binding::{self, Access, Binding, Model},
+    chat_host, credentials, open_history, providers, session_database,
+};
 use phenix_agent::{frontend::TurnLimits, harness::Composition};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
+use phenix_frontend_acp::{Session, SessionAction};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
@@ -15,6 +20,7 @@ use std::{
     io,
     sync::Arc,
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 type LaunchError = Box<dyn Error + Send + Sync>;
@@ -38,15 +44,41 @@ pub struct Host {
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
     sessions: Option<(PathBuf, TurnLimits)>,
-    instances: Vec<(String, ProviderInstance)>,
+    anonymous: Vec<Model>,
+    instances: BTreeMap<String, ProviderInstance>,
 }
 
-/// A conversation may not silently change remote account when a stored key
-/// is rotated or cleared, even by another process. Keep a zeroizing snapshot
-/// solely to compare against the current slot on every provider request.
+// Save the random enrollment ID and key together in the same encrypted
+// keyring item. Only the ID goes in the journal. A new enrollment, even
+// of the same bytes, must never authorize an earlier conversation.
+fn save_enrollment(slot: &dyn SecretStore, key: Zeroizing<String>) -> Result<(), SecretError> {
+    slot.save(Zeroizing::new(format!(
+        "{}\n{}",
+        Uuid::new_v4(),
+        key.as_str()
+    )))
+}
+
 struct PinnedSecret {
     slot: Arc<dyn SecretStore>,
+    enrollment: Uuid,
     expected: Zeroizing<String>,
+}
+
+impl PinnedSecret {
+    fn new(slot: Arc<dyn SecretStore>) -> Result<Self, SecretError> {
+        let expected = slot.load()?;
+        let (id, key) = expected.split_once('\n').ok_or(SecretError::Unavailable)?;
+        let enrollment = Uuid::parse_str(id).map_err(|_| SecretError::Unavailable)?;
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(SecretError::Unavailable);
+        }
+        Ok(Self {
+            slot,
+            enrollment,
+            expected,
+        })
+    }
 }
 
 impl SecretSource for PinnedSecret {
@@ -55,8 +87,39 @@ impl SecretSource for PinnedSecret {
         if current.as_str() != self.expected.as_str() {
             return Err(SecretError::Unavailable);
         }
-        Ok(current)
+        let (_, key) = current.split_once('\n').ok_or(SecretError::Unavailable)?;
+        Ok(Zeroizing::new(key.to_owned()))
     }
+}
+
+fn anonymous_grant(spec: &str) -> Result<Model, LaunchError> {
+    let parts: Vec<_> = spec.splitn(4, '/').collect();
+    let [provider, connection, protocol, model] = parts.as_slice() else {
+        return Err(io::Error::other("expected PROVIDER/CONNECTION/PROTOCOL/MODEL").into());
+    };
+    let factory = providers::select(provider, connection)
+        .ok_or_else(|| io::Error::other("unknown anonymous connection"))?;
+    if factory.requires_credential()
+        || !factory.protocol_ids().any(|id| id == *protocol)
+        || model.is_empty()
+        || model.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(io::Error::other("invalid anonymous model grant").into());
+    }
+    Ok(Model {
+        provider_id: (*provider).into(),
+        connection_id: (*connection).into(),
+        protocol_id: (*protocol).into(),
+        model_id: (*model).into(),
+    })
+}
+
+fn anonymous_offer(model: &Model) -> Value {
+    json!({
+        "anonymous": true, "provider_id": model.provider_id,
+        "connection_id": model.connection_id, "protocol_id": model.protocol_id,
+        "model_id": model.model_id,
+    })
 }
 
 fn denied() -> ManagementError {
@@ -64,7 +127,9 @@ fn denied() -> ManagementError {
 }
 
 fn unavailable() -> ManagementError {
-    ManagementError::internal_error().data("credential operation unavailable")
+    ManagementError::invalid_params().data(json!({
+        "format": "phenix.provider.error.v1", "code": "Unavailable",
+    }))
 }
 
 /// Called only under the private launcher root lock. Persist non-secret UUID
@@ -149,11 +214,28 @@ pub fn provision_accounts(_: &Path, _: &[String]) -> Result<Vec<String>, LaunchE
 impl Host {
     /// Each grant names an exact UUID chosen by the trusted launcher.
     /// Keyring names are host-derived, not client-controlled.
-    pub fn new(backend: &str, specs: &[String], limits: Limits) -> Result<Self, LaunchError> {
-        if backend != "keyring" || specs.is_empty() {
-            return Err(
-                io::Error::other("managed ACP requires explicit keyring account grants").into(),
-            );
+    pub fn new(
+        backend: Option<&str>,
+        specs: &[String],
+        anonymous_specs: &[String],
+        limits: Limits,
+    ) -> Result<Self, LaunchError> {
+        if backend.is_some_and(|kind| kind != "keyring")
+            || (!specs.is_empty() && backend.is_none())
+            || (specs.is_empty() && anonymous_specs.is_empty())
+        {
+            return Err(io::Error::other(
+                "managed ACP requires a keyring account or anonymous model grant",
+            )
+            .into());
+        }
+        let mut anonymous = Vec::new();
+        for spec in anonymous_specs {
+            let model = anonymous_grant(spec)?;
+            if anonymous.contains(&model) {
+                return Err(io::Error::other("duplicate anonymous model grant").into());
+            }
+            anonymous.push(model);
         }
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
@@ -206,7 +288,8 @@ impl Host {
             revision: 0,
             catalogs: BTreeMap::new(),
             sessions: None,
-            instances: Vec::new(),
+            instances: BTreeMap::new(),
+            anonymous,
         })
     }
 
@@ -216,8 +299,8 @@ impl Host {
 
     fn invalidate(&mut self, profile: &str) {
         self.catalogs.remove(profile);
-        self.instances.retain(|(id, instance)| {
-            if id == profile {
+        self.instances.retain(|_, instance| {
+            if instance.account().id.as_uuid().to_string() == profile {
                 instance.revoke();
                 false
             } else {
@@ -234,11 +317,9 @@ impl Host {
     }
 
     fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
-        let expected = grant.slot.load().map_err(|_| unavailable())?;
-        Ok(Arc::new(PinnedSecret {
-            slot: grant.slot.clone(),
-            expected,
-        }))
+        PinnedSecret::new(grant.slot.clone())
+            .map(Arc::new)
+            .map_err(|_| unavailable())
     }
 
     fn verified_instance(
@@ -266,6 +347,90 @@ impl Host {
             .and_then(|source| self.verified_instance(grant, source))
             .map(|instance| instance.revoke())
             .is_ok()
+    }
+}
+
+impl Host {
+    pub fn can_resume(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn anonymous_instance(&self, model: &Model) -> ManagementResult<ProviderInstance> {
+        if !self.anonymous.contains(model) {
+            return Err(denied());
+        }
+        let factory =
+            providers::select(&model.provider_id, &model.connection_id).ok_or_else(denied)?;
+        crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
+    }
+
+    fn select_account(
+        &self,
+        mut selection: Value,
+    ) -> ManagementResult<(Model, Access, ProviderInstance)> {
+        let object = selection.as_object_mut().ok_or_else(denied)?;
+        let profile_id = object
+            .remove("profile_id")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(denied)?;
+        let revision = object
+            .remove("revision")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(denied)?;
+        let model: Model = serde_json::from_value(selection).map_err(|_| denied())?;
+        let grant = self.grant(&AccountSelector {
+            provider_id: model.provider_id.clone(),
+            connection_id: model.connection_id.clone(),
+            profile_id: profile_id.clone(),
+        })?;
+        let catalog = self.catalogs.get(&profile_id).ok_or_else(denied)?;
+        if revision != catalog.revision
+            || !catalog.models.iter().any(|entry| {
+                entry["id"] == model.model_id
+                    && entry["protocol_id"] == model.protocol_id
+                    && entry["selectable"] == true
+            })
+        {
+            return Err(denied());
+        }
+        let instance = self.verified_instance(grant, catalog.source.clone())?;
+        Ok((
+            model,
+            Access::Account {
+                profile_id,
+                enrollment: catalog.source.enrollment,
+            },
+            instance,
+        ))
+    }
+
+    fn compose(
+        &mut self,
+        id: &str,
+        conversation: phenix_agent::conversation::Conversation,
+        model: &Model,
+        instance: ProviderInstance,
+    ) -> ManagementResult<Session> {
+        let (_, limits) = self.sessions.as_ref().ok_or_else(denied)?;
+        let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
+        let host = chat_host(
+            &instance,
+            &conversation,
+            &model.protocol_id,
+            &model.model_id,
+            &files,
+            Composition {
+                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                ..Default::default()
+            },
+            self.limits,
+        )
+        .map_err(|_| unavailable())?;
+        if let Some(previous) = self.instances.insert(id.into(), instance) {
+            previous.revoke();
+        }
+        Ok(Session::new(host, conversation, *limits)
+            .with_unavailability_check(crate::upstream_unavailable))
     }
 }
 
@@ -432,7 +597,7 @@ impl Management for Host {
             providers::plugins(),
             &grant.factory,
             grant.identity.clone(),
-            grant.slot.as_ref(),
+            |key| save_enrollment(grant.slot.as_ref(), key),
             secret,
             self.limits,
             || false,
@@ -444,80 +609,86 @@ impl Management for Host {
                 Ok(json!({"ok": true}))
             }
             CredentialVerification::Rejected => {
-                Err(ManagementError::invalid_params().data("credential rejected"))
+                Err(ManagementError::invalid_params().data(json!({
+                    "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+                })))
             }
             CredentialVerification::Unsupported => Err(unavailable()),
         }
     }
 
+    fn anonymous_models(&self) -> Vec<Value> {
+        self.anonymous.iter().map(anonymous_offer).collect()
+    }
+
     fn create_session(
         &mut self,
         id: &str,
-        _cwd: &Path,
+        cwd: &Path,
         selection: Value,
-    ) -> ManagementResult<phenix_frontend_acp::Session> {
-        let root = self.sessions.as_ref().ok_or_else(denied)?;
-        let field = |key: &str| {
-            selection[key]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(denied)
+    ) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let (model, access, instance) = if selection.get("anonymous").is_some() {
+            let model = self
+                .anonymous
+                .iter()
+                .find(|model| anonymous_offer(model) == selection)
+                .ok_or_else(denied)?;
+            (
+                model.clone(),
+                Access::Anonymous,
+                self.anonymous_instance(model)?,
+            )
+        } else {
+            self.select_account(selection)?
         };
-        let account = AccountSelector {
-            provider_id: field("provider_id")?.into(),
-            connection_id: field("connection_id")?.into(),
-            profile_id: field("profile_id")?.into(),
+        let binding = Binding::new(id, cwd, model, access).map_err(|_| denied())?;
+        let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
+        binding::create(&registry, &binding).map_err(|_| unavailable())?;
+        self.compose(id, conversation, &binding.model, instance)
+    }
+
+    fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
+        let binding = binding::read(&registry)
+            .map_err(|_| denied())?
+            .filter(|value| value.matches(id, cwd))
+            .ok_or_else(denied)?;
+        let model = &binding.model;
+        let instance = match binding.access {
+            Access::Anonymous => self.anonymous_instance(model)?,
+            Access::Account {
+                profile_id,
+                enrollment,
+            } => {
+                let grant = self.grant(&AccountSelector {
+                    provider_id: model.provider_id.clone(),
+                    connection_id: model.connection_id.clone(),
+                    profile_id,
+                })?;
+                let source = Self::pinned_source(grant)?;
+                if source.enrollment != enrollment {
+                    return Err(denied());
+                }
+                let instance = self.verified_instance(grant, source)?;
+                let catalog = instance
+                    .discover(
+                        providers::plugins(),
+                        &model.protocol_id,
+                        self.limits,
+                        || false,
+                    )
+                    .map_err(|_| unavailable())?;
+                if !catalog.models.contains(&model.model_id) {
+                    return Err(denied());
+                }
+                instance
+            }
         };
-        let grant = self.grant(&account)?;
-        let protocol = field("protocol_id")?;
-        let model = field("model_id")?;
-        let revision = selection["revision"].as_u64().ok_or_else(denied)?;
-        if selection.as_object().is_none_or(|value| value.len() != 6) {
-            return Err(denied());
-        }
-        let catalog = self.catalogs.get(&account.profile_id).ok_or_else(denied)?;
-        if catalog.revision != revision
-            || !catalog.models.iter().any(|entry| {
-                entry["id"] == model
-                    && entry["protocol_id"] == protocol
-                    && entry["selectable"] == true
-            })
-        {
-            return Err(denied());
-        }
-        let instance = self.verified_instance(grant, catalog.source.clone())?;
-        let result = (|| -> Result<_, LaunchError> {
-            let conversation =
-                session_history(&root.0, phenix_frontend_acp::SessionAction::Create, id)?;
-            let files = LocalFiles::parse(&[])?;
-            let host = chat_host(
-                &instance,
-                &conversation,
-                protocol,
-                model,
-                &files,
-                Composition {
-                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                    ..Default::default()
-                },
-                self.limits,
-            )?;
-            Ok(phenix_frontend_acp::Session::new(
-                host,
-                conversation,
-                root.1,
-            ))
-        })();
-        match result {
-            Ok(session) => {
-                self.instances.push((account.profile_id, instance));
-                Ok(session)
-            }
-            Err(_) => {
-                instance.revoke();
-                Err(unavailable())
-            }
-        }
+        self.compose(id, conversation, model, instance)
     }
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
@@ -535,17 +706,33 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
 
     #[test]
+    fn anonymous_grants_never_downgrade_keyed_connections() {
+        for spec in [
+            "openrouter/api/chat-completions/model",
+            "ovhcloud-anonymous/api/unknown/model",
+            "ovhcloud-anonymous/api/chat-completions/",
+            "ovhcloud-anonymous/api/chat-completions/bad name",
+            "ovhcloud-anonymous/unknown/chat-completions/model",
+        ] {
+            assert!(anonymous_grant(spec).is_err());
+        }
+    }
+
+    #[test]
     fn pinned_credentials_never_follow_slot_replacement_or_removal() {
         let slot = Arc::new(phenix_credentials::MemorySecret::new(Zeroizing::new(
             "original".into(),
         )));
-        let source = PinnedSecret {
-            slot: slot.clone(),
-            expected: slot.load().unwrap(),
-        };
+        assert!(PinnedSecret::new(slot.clone()).is_err());
+        save_enrollment(slot.as_ref(), Zeroizing::new("original".into())).unwrap();
+        let source = PinnedSecret::new(slot.clone()).unwrap();
         assert_eq!(source.load().unwrap().as_str(), "original");
-        slot.save(Zeroizing::new("other-account".into())).unwrap();
+        save_enrollment(slot.as_ref(), Zeroizing::new("original".into())).unwrap();
         assert!(source.load().is_err());
+        let next = PinnedSecret::new(slot.clone()).unwrap();
+        assert_ne!(next.enrollment, source.enrollment);
+        save_enrollment(slot.as_ref(), Zeroizing::new("other-account".into())).unwrap();
+        assert!(next.load().is_err());
         slot.clear().unwrap();
         assert!(source.load().is_err());
     }

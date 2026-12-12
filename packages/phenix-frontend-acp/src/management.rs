@@ -50,6 +50,16 @@ pub trait Management {
         false
     }
 
+    /// Named anonymous routes are distinct from verified accounts.
+    fn anonymous_models(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Revalidate the durable binding even when this session is already live.
+    fn load_session(&mut self, _id: &str, _cwd: &Path) -> acp::Result<super::Session> {
+        Err(acp::Error::method_not_found())
+    }
+
     /// A managed session is composed only after the host validates an
     /// explicit selection. The wire metadata is a selector, not authority.
     fn create_session(

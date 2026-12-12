@@ -112,6 +112,7 @@ pub struct Session {
     history: Conversation,
     turn_number: u64,
     echo_live_user: bool,
+    unavailable: fn(&(dyn std::error::Error + 'static)) -> bool,
     limits: TurnLimits,
 }
 
@@ -122,8 +123,19 @@ impl Session {
             history,
             turn_number: 0,
             echo_live_user: false,
+            unavailable: |_| false,
             limits,
         }
+    }
+
+    /// Let the launcher recognize transient upstream failures without
+    /// exposing error text, provider response bodies or credentials to ACP.
+    pub fn with_unavailability_check(
+        mut self,
+        check: fn(&(dyn std::error::Error + 'static)) -> bool,
+    ) -> Self {
+        self.unavailable = check;
+        self
     }
 
     /// Replay committed history without executing a graph or reading a provider.
@@ -229,6 +241,10 @@ impl Session {
             match turn.poll().map_err(|error| {
                 match TurnLimitExceeded::from_error(error.as_ref()) {
                     Some(limit) => internal(&limit.to_string()),
+                    None if (self.unavailable)(error.as_ref()) => acp::Error::internal_error()
+                        .data(serde_json::json!({
+                            "format": "phenix.provider.error.v1", "code": "Unavailable",
+                        })),
                     None => internal("agent turn failed"),
                 }
             })? {

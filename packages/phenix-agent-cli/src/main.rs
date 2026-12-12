@@ -13,6 +13,7 @@ use phenix_agent::{
     },
     tools::Tool,
 };
+mod binding;
 mod credentials;
 mod management;
 mod options;
@@ -33,6 +34,14 @@ use std::{
 };
 
 fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
+    let (registry, conversation) = open_history(path)?;
+    if path != ":memory:" && binding::read(&registry)?.is_some() {
+        return Err(io::Error::other("managed history requires its managed launcher").into());
+    }
+    Ok(conversation)
+}
+
+fn open_history(path: &str) -> Result<(Registry, Conversation), Box<dyn Error + Send + Sync>> {
     let registry = Registry::new();
     if path == ":memory:" {
         registry.mount_memory("conversation")?;
@@ -45,7 +54,7 @@ fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
         Scope::Dataset(address.clone()),
         [Operation::Read, Operation::Write],
     )]);
-    Ok(Conversation::new(session, address, None, None))
+    Ok((registry, Conversation::new(session, address, None, None)))
 }
 
 fn fixture_tools() -> Environment {
@@ -474,6 +483,15 @@ fn session_history(
     action: phenix_frontend_acp::SessionAction,
     id: &str,
 ) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
+    history(&session_database(root, action, id)?)
+}
+
+#[cfg(unix)]
+fn session_database(
+    root: &Path,
+    action: phenix_frontend_acp::SessionAction,
+    id: &str,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
     use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if !id.starts_with("s-")
@@ -498,11 +516,19 @@ fn session_history(
             return Err(io::Error::other("invalid session database").into());
         }
     }
-    history(
-        database
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF8 session path"))?,
-    )
+    database
+        .into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("non-UTF8 session path").into())
+}
+
+#[cfg(not(unix))]
+fn session_database(
+    _: &Path,
+    _: phenix_frontend_acp::SessionAction,
+    _: &str,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    Err(io::Error::other("private session storage requires Unix").into())
 }
 
 #[cfg(not(unix))]
@@ -539,11 +565,10 @@ fn run_acp_chat(
             },
             provider_limits,
         )?;
-        Ok(phenix_frontend_acp::Session::new(
-            host,
-            conversation,
-            limits,
-        ))
+        Ok(
+            phenix_frontend_acp::Session::new(host, conversation, limits)
+                .with_unavailability_check(upstream_unavailable),
+        )
     })
 }
 
@@ -687,15 +712,12 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             )
             .into());
         }
-        let backend = args
-            .credential_store
-            .as_deref()
-            .ok_or_else(|| io::Error::other("managed ACP requires --credential-store"))?;
+        let backend = args.credential_store.as_deref();
         let mut accounts = args.grant_account;
         let root = args.session_root.as_deref().map(PathBuf::from);
         let _lock = root.as_deref().map(lock_session_root).transpose()?;
         if !args.grant_provider.is_empty() {
-            if backend != "keyring" {
+            if backend != Some("keyring") {
                 return Err(io::Error::other("managed accounts require keyring").into());
             }
             let root = root.as_deref().ok_or_else(|| {
@@ -703,12 +725,17 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             })?;
             accounts.extend(management::provision_accounts(root, &args.grant_provider)?);
         }
-        let mut management = management::Host::new(backend, &accounts, provider_limits)?;
+        let mut management = management::Host::new(
+            backend,
+            &accounts,
+            &args.grant_anonymous_model,
+            provider_limits,
+        )?;
         if let Some(root) = root {
             management.enable_sessions(root, limits);
         }
         return phenix_frontend_acp::serve_with_management(
-            false,
+            management.can_resume(),
             |_, _, _| Err(io::Error::other("no selected model session").into()),
             Some(&mut management),
         );
@@ -716,6 +743,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     if args.credential_store.is_some()
         || !args.grant_account.is_empty()
         || !args.grant_provider.is_empty()
+        || !args.grant_anonymous_model.is_empty()
     {
         return Err(io::Error::other("account grants require managed ACP").into());
     }

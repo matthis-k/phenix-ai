@@ -105,7 +105,7 @@ pub fn enroll(
     plugins: &PluginSet,
     factory: &ProviderFactory,
     account: AccountIdentity,
-    slot: &dyn SecretStore,
+    save: impl FnOnce(Zeroizing<String>) -> Result<(), phenix_credentials::SecretError>,
     secret: Zeroizing<String>,
     limits: Limits,
     cancelled: impl Fn() -> bool,
@@ -126,7 +126,7 @@ pub fn enroll(
         return Err(io::Error::other("credential enrollment cancelled").into());
     }
     if result == CredentialVerification::Accepted {
-        slot.save(candidate.load()?)?;
+        save(candidate.load()?)?;
     }
     Ok(result)
 }
@@ -148,7 +148,7 @@ pub fn enroll_at(
         plugins,
         factory,
         account,
-        slot.as_ref(),
+        |key| slot.save(key),
         read_secret()?,
         limits,
         || false,
@@ -230,7 +230,7 @@ mod tests {
                 &plugins,
                 &factory,
                 account.clone(),
-                &slot,
+                |key| slot.save(key),
                 Zeroizing::new(secret.into()),
                 Limits::default(),
                 || cancelled,

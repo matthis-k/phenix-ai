@@ -1,0 +1,114 @@
+//! A managed journal carries its non-secret binding in the same SQLite store.
+//! Only the launcher has a grant to read or create this record. The agent
+//! gets the independent conversation dataset and cannot change the binding.
+use phenix_storage::{Address, Codec, Error, Grant, Operation, Registry, Result, Schema, Scope};
+use serde::{Deserialize, Serialize};
+use std::{io, path::Path};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub provider_id: String,
+    pub connection_id: String,
+    pub protocol_id: String,
+    pub model_id: String,
+}
+
+/// A fresh random ID accompanies each successful import in the keyring.
+/// This identifier is independent of the key and carries no key material.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Access {
+    Anonymous,
+    Account {
+        profile_id: String,
+        enrollment: Uuid,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    session_id: String,
+    workspace: (u64, u64),
+    pub model: Model,
+    pub access: Access,
+}
+
+// The managed launcher grants no file tools. Identify its working directory
+// across same-filesystem renames and aliases. Copies need a new session.
+#[cfg(unix)]
+fn workspace(cwd: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| -> io::Result<_> {
+        let dir = std::fs::metadata(path)?;
+        Ok((dir.dev(), dir.ino()))
+    };
+    let project = identity(Path::new("."))?;
+    if identity(cwd)? != project {
+        return Err(io::Error::other("ACP project differs from launcher"));
+    }
+    Ok(project)
+}
+
+#[cfg(not(unix))]
+fn workspace(_: &Path) -> io::Result<(u64, u64)> {
+    Err(io::Error::other("managed journals require Unix"))
+}
+
+impl Binding {
+    pub fn new(id: &str, cwd: &Path, model: Model, access: Access) -> io::Result<Self> {
+        Ok(Self {
+            session_id: id.into(),
+            workspace: workspace(cwd)?,
+            model,
+            access,
+        })
+    }
+
+    pub fn matches(&self, id: &str, cwd: &Path) -> bool {
+        self.session_id == id && workspace(cwd).is_ok_and(|value| self.workspace == value)
+    }
+}
+
+struct BindingCodec;
+
+impl Codec for BindingCodec {
+    type Value = Binding;
+    fn schema(&self) -> Schema {
+        Schema {
+            name: "phenix.managed.session".into(),
+            revision: 1,
+            structure: "session,workspace,model,access".into(),
+            codec: "json".into(),
+        }
+    }
+    fn encode(&self, value: &Binding) -> Result<Vec<u8>> {
+        serde_json::to_vec(value).map_err(|_| Error::Codec("invalid session binding".into()))
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<Binding> {
+        serde_json::from_slice(bytes).map_err(|_| Error::Codec("invalid session binding".into()))
+    }
+}
+
+fn dataset(
+    registry: &Registry,
+    operation: Operation,
+) -> Result<(phenix_storage::Session, Address)> {
+    let address = Address::parse("store://conversation/managed")?;
+    registry.register(&address, BindingCodec.schema())?;
+    let session = registry.session([Grant::new(Scope::Dataset(address.clone()), [operation])]);
+    Ok((session, address))
+}
+
+pub fn read(registry: &Registry) -> Result<Option<Binding>> {
+    let (session, address) = dataset(registry, Operation::Read)?;
+    session.get(&address, "binding", &BindingCodec)
+}
+
+pub fn create(registry: &Registry, binding: &Binding) -> Result<()> {
+    let (session, address) = dataset(registry, Operation::Write)?;
+    session.compare_exchange(&address, "binding", None, binding, &BindingCodec)?;
+    Ok(())
+}
