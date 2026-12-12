@@ -34,9 +34,18 @@ pub struct Binding {
     workspace: (u64, u64),
     pub model: Model,
     pub access: Access,
+    // Basic records predate selectable environments. A missing preset
+    // must never upgrade an existing session to project access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<Preset>,
 }
 
-// The managed launcher grants no file tools. Identify its working directory
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    AdvancedProjectV1,
+}
+
+// Identify the launcher's working directory
 // across same-filesystem renames and aliases. Copies need a new session.
 #[cfg(unix)]
 fn workspace(cwd: &Path) -> io::Result<(u64, u64)> {
@@ -58,17 +67,26 @@ fn workspace(_: &Path) -> io::Result<(u64, u64)> {
 }
 
 impl Binding {
-    pub fn new(id: &str, cwd: &Path, model: Model, access: Access) -> io::Result<Self> {
+    pub fn new(
+        id: &str,
+        cwd: &Path,
+        model: Model,
+        access: Access,
+        preset: Option<Preset>,
+    ) -> io::Result<Self> {
         Ok(Self {
             session_id: id.into(),
             workspace: workspace(cwd)?,
             model,
             access,
+            preset,
         })
     }
 
-    pub fn matches(&self, id: &str, cwd: &Path) -> bool {
-        self.session_id == id && workspace(cwd).is_ok_and(|value| self.workspace == value)
+    pub fn matches(&self, id: &str, cwd: &Path, preset: Option<Preset>) -> bool {
+        self.preset == preset
+            && self.session_id == id
+            && workspace(cwd).is_ok_and(|value| self.workspace == value)
     }
 }
 

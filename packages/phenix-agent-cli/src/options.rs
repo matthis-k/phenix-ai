@@ -41,10 +41,10 @@ pub struct RunArgs {
     /// Frontend identity (terminal or acp).
     #[arg(long)]
     pub frontend: String,
-    /// Host composition profile.
+    /// Host composition profile (local, managed, advanced or read-fixture).
     #[arg(long)]
     pub profile: String,
-    /// Provider identity; omitted for managed ACP before model selection.
+    /// Provider identity; omit for managed or advanced ACP with model selection.
     #[arg(long)]
     pub provider: Option<String>,
     /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].

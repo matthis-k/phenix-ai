@@ -13,7 +13,9 @@ use phenix_agent::{
     },
     tools::Tool,
 };
+mod advanced;
 mod binding;
+use advanced::ChatTools;
 mod credentials;
 mod management;
 mod options;
@@ -421,20 +423,24 @@ fn chat_host(
     conversation: &Conversation,
     protocol: &str,
     model: &str,
-    files: &LocalFiles,
+    tools: ChatTools,
     composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let owner = instance.plugin_id().to_owned();
-    let environment = files.environment()?;
-    let codecs = files.codecs()?;
+    let ChatTools {
+        local,
+        additional,
+        codecs,
+        context_turns,
+    } = tools;
     let models = harness::Models::new().try_with_provider(owner.clone(), |context| {
         instance
             .model(
                 providers::plugins(),
                 protocol,
                 model,
-                conversation.context(context.clone()),
+                advanced::context(conversation.context(context.clone()), context_turns),
                 codecs,
                 provider_limits,
             )
@@ -446,8 +452,8 @@ fn chat_host(
             offer: Some(phenix_kernel::Key::new(owner, "model")),
             ..Default::default()
         },
-        environment,
-        BTreeMap::new(),
+        local,
+        additional,
         composition,
     )
 }
@@ -558,7 +564,7 @@ fn run_acp_chat(
             &conversation,
             protocol,
             model,
-            &files,
+            ChatTools::basic(&files)?,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
@@ -696,7 +702,16 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     let limits = TurnLimits::from(&args.turn);
     let provider_limits = args.provider_limits.limits()?;
     let grants = args.grants.specs()?;
-    if args.profile == "managed" {
+    let advanced = args.profile == "advanced" && args.provider.is_none();
+    if args.profile == "managed" || advanced {
+        let project = if advanced {
+            if args.session_root.is_none() {
+                return Err(io::Error::other("Advanced requires a private session root").into());
+            }
+            Some(advanced::project(&grants)?)
+        } else {
+            None
+        };
         if args.frontend != "acp"
             || args.provider.is_some()
             || args.connection.is_some()
@@ -705,7 +720,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             || args.credential.is_some()
             || args.database.is_some()
             || args.ephemeral
-            || !grants.is_empty()
+            || (!advanced && !grants.is_empty())
         {
             return Err(io::Error::other(
                 "managed ACP accepts account grants, not a preselected model or local tool grants",
@@ -732,7 +747,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             provider_limits,
         )?;
         if let Some(root) = root {
-            management.enable_sessions(root, limits);
+            management.enable_sessions(root, limits, project);
         }
         return phenix_frontend_acp::serve_with_management(
             management.can_resume(),
@@ -776,6 +791,9 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             return Err(
                 io::Error::other("fake provider does not accept remote provider options").into(),
             );
+        }
+        if args.profile == "advanced" && !terminal && args.ephemeral && !grants.is_empty() {
+            return advanced::fixture(advanced::project(&grants)?, limits);
         }
         if args.profile == "read-fixture" && !terminal && args.ephemeral {
             return run_acp_read_fixture(LocalFiles::parse(&grants)?, limits);
@@ -863,7 +881,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         &conversation,
         protocol,
         model,
-        &files,
+        ChatTools::basic(&files)?,
         Composition {
             extensions: vec![conversation.extension()],
             ..Default::default()

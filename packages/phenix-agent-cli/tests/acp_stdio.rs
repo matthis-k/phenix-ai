@@ -27,7 +27,12 @@ impl Client {
     }
 
     fn with_args(args: &[&str]) -> Self {
+        Self::in_dir(args, &std::env::current_dir().unwrap())
+    }
+
+    fn in_dir(args: &[&str], cwd: &std::path::Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+            .current_dir(cwd)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -47,6 +52,18 @@ impl Client {
     }
 
     fn request(&mut self, id: u64, method: &str, params: Value) -> (Value, Vec<Value>) {
+        self.respond(id, method, params, |_| {
+            panic!("unexpected permission request")
+        })
+    }
+
+    fn respond(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        mut decide: impl FnMut(&Value) -> Value,
+    ) -> (Value, Vec<Value>) {
         let input = self.child.stdin.as_mut().unwrap();
         writeln!(
             input,
@@ -58,8 +75,22 @@ impl Client {
         let mut notifications = Vec::new();
         for _ in 0..64 {
             let message = self.incoming.recv_timeout(Duration::from_secs(10)).unwrap();
+            if message["method"] == "session/request_permission" {
+                let result = decide(&message["params"]);
+                let response = if result.is_null() {
+                    json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":message["params"]["sessionId"]}})
+                } else {
+                    json!({"jsonrpc":"2.0","id": message["id"], "result": result})
+                };
+                writeln!(input, "{response}").unwrap();
+                input.flush().unwrap();
+                continue;
+            }
             if message["id"] == id {
                 return (message, notifications);
+            }
+            if message["method"] == "$/cancel_request" {
+                continue;
             }
             assert_eq!(message["method"], "session/update");
             notifications.push(message["params"].clone());
@@ -417,19 +448,23 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         .create(&root)
         .unwrap();
     let cwd = std::env::current_dir().unwrap();
-    let start = |model: &str| {
+    let start = |model: &str, advanced: bool| {
         let grant = format!("ovhcloud-anonymous/api/chat-completions/{model}");
-        let mut client = Client::with_args(&[
+        let mut args = vec![
             "run",
             "--frontend",
             "acp",
             "--profile",
-            "managed",
+            if advanced { "advanced" } else { "managed" },
             "--session-root",
             root.to_str().unwrap(),
             "--grant-anonymous-model",
             &grant,
-        ]);
+        ];
+        if advanced {
+            args.extend(["--workspace", cwd.to_str().unwrap()]);
+        }
+        let mut client = Client::with_args(&args);
         let (init, _) = client.request(
             1,
             "initialize",
@@ -440,6 +475,11 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         assert!(caps["sessionCapabilities"]["list"].is_object());
         let meta = &caps["_meta"];
         assert_eq!(meta[SELECTION], true);
+        let preset = &meta["io.github.matthis-k.phenix-ai/advanced"];
+        assert_eq!(preset.is_object(), advanced);
+        if advanced {
+            assert_eq!(preset["approval"], "once");
+        }
         let offers = meta["io.github.matthis-k.phenix-ai/anonymousModels"]
             .as_array()
             .unwrap();
@@ -448,7 +488,7 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         assert_eq!(offers[0]["model_id"], model);
         (client, offers[0].clone())
     };
-    let (mut client, choice) = start("one/model");
+    let (mut client, choice) = start("one/model", false);
     let new = |selection: &Value| json!({"cwd": cwd, "mcpServers": [], "_meta": {(SELECTION): selection}});
     let (grants, _) = client.request(2, "_phenix/credentials/capabilities", json!({}));
     assert_eq!(grants["result"]["profiles"], json!([]));
@@ -479,7 +519,43 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     let (warm, _) = client.request(6, "session/load", load.clone());
     assert!(warm.get("result").is_some(), "{warm}");
     drop(client);
-    let (mut wrong, _) = start("other");
+    #[cfg(target_os = "linux")]
+    {
+        let (mut advanced, _) = start("one/model", true);
+        let (listed, _) = advanced.request(2, "session/list", json!({"cwd": cwd}));
+        assert_eq!(listed["result"]["sessions"], json!([]));
+        assert!(
+            advanced
+                .request(3, "session/load", load.clone())
+                .0
+                .get("error")
+                .is_some()
+        );
+        let (created, _) = advanced.request(4, "session/new", new(&choice));
+        let advanced_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("advanced session");
+        let advanced_load = json!({"sessionId": advanced_id, "cwd": cwd, "mcpServers": []});
+        drop(advanced);
+        let (mut fresh, _) = start("one/model", true);
+        assert!(
+            fresh
+                .request(2, "session/load", advanced_load.clone())
+                .0
+                .get("result")
+                .is_some()
+        );
+        drop(fresh);
+        let (mut basic, _) = start("one/model", false);
+        assert!(
+            basic
+                .request(2, "session/load", advanced_load)
+                .0
+                .get("error")
+                .is_some()
+        );
+    }
+    let (mut wrong, _) = start("other", false);
     let (hidden, _) = wrong.request(7, "session/list", json!({"cwd": cwd}));
     assert_eq!(hidden["result"]["sessions"], json!([]));
     let (reply, events) = wrong.request(2, "session/load", load.clone());
@@ -505,7 +581,7 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     assert!(reply.get("error").is_some() && events.is_empty());
     let (old, _) = ordinary.request(3, "session/new", json!({"cwd": cwd, "mcpServers": []}));
     drop(ordinary);
-    let (mut restarted, _) = start("one/model");
+    let (mut restarted, _) = start("one/model", false);
     let (listed, _) = restarted.request(7, "session/list", json!({"cwd": cwd}));
     let list = listed["result"]["sessions"].as_array().unwrap();
     assert_eq!(list.len(), 1);
@@ -528,7 +604,7 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         assert!(created.get("result").is_some());
     }
     drop(restarted);
-    let (mut paged, _) = start("one/model");
+    let (mut paged, _) = start("one/model", false);
     let (created, _) = paged.request(2, "session/new", new(&choice));
     assert!(created.get("result").is_some());
     let (first, _) = paged.request(3, "session/list", json!({}));
@@ -542,4 +618,101 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     assert!(tail["result"].get("nextCursor").is_none());
     drop(paged);
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn advanced_authorizes_one_project_call_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("phenix-project-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("sample.txt"), "unique-project-bytes").unwrap();
+    std::os::unix::fs::symlink("sample.txt", dir.join("link.txt")).unwrap();
+    let mut client = Client::in_dir(
+        &[
+            "run",
+            "--frontend",
+            "acp",
+            "--profile",
+            "advanced",
+            "--provider",
+            "fake",
+            "--ephemeral",
+            "--workspace",
+            dir.to_str().unwrap(),
+        ],
+        &dir,
+    );
+    client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+    );
+    let (new, _) = client.request(2, "session/new", json!({"cwd":dir,"mcpServers":[]}));
+    let session = &new["result"]["sessionId"];
+    for (id, text, answer, expected, failed) in [
+        (3, "read", "deny", "denied", 1),
+        (4, "read", "allow", "unique-project-bytes", 0),
+        (5, "read", "forged", "denied", 1),
+        (6, "list", "allow", "sample.txt", 0),
+        (7, "link", "allow", "workspace open failed", 1),
+        (8, "recall", "", "excerpt", 0),
+        (9, "read", "cancel", "", 0),
+    ] {
+        let mut requested = None;
+        let (response, events) = client.respond(
+            id,
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
+            |params| {
+                assert!(requested.is_none());
+                assert_eq!(params["sessionId"], *session);
+                assert_eq!(params["options"][0]["kind"], "reject_once");
+                assert_eq!(params["options"][1]["kind"], "allow_once");
+                let title = params["toolCall"]["title"].as_str().unwrap();
+                assert!(title.contains("offline fixture") && title.contains("workspace-"));
+                requested = Some(params["toolCall"]["toolCallId"].clone());
+                if answer == "cancel" {
+                    return Value::Null;
+                }
+                json!({"outcome":{"outcome":"selected","optionId":answer}})
+            },
+        );
+        let call = events
+            .iter()
+            .find(|e| e["update"]["sessionUpdate"] == "tool_call")
+            .unwrap();
+        if text == "recall" {
+            assert!(requested.is_none())
+        } else {
+            assert_eq!(requested.as_ref(), Some(&call["update"]["toolCallId"]));
+        }
+        if answer == "cancel" {
+            assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+            assert!(!format!("{events:?}").contains("unique-project-bytes"));
+            continue;
+        }
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+        let stats = &response["result"]["_meta"]["io.github.matthis-k.phenix-ai/turn"];
+        assert_eq!(stats["toolCalls"], 1);
+        assert_eq!(stats["failedTools"], failed, "{id} {events:?}");
+        assert!(stats["lastInputTokens"].is_null());
+        let output = events
+            .iter()
+            .filter(|e| e["update"]["sessionUpdate"] == "agent_message_chunk")
+            .map(|e| e["update"]["content"]["text"].as_str().unwrap())
+            .collect::<String>();
+        assert!(output.contains(expected), "{id} {output}");
+        if failed != 0 {
+            assert!(!format!("{events:?}").contains("unique-project-bytes"))
+        }
+    }
+    // Cancellation before dispatch creates no interrupted tool to review.
+    let (response, _) = client.request(
+        10,
+        "session/prompt",
+        json!({"sessionId":session,"prompt":[{"type":"text","text":"recall"}]}),
+    );
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    drop(client);
+    std::fs::remove_dir_all(dir).unwrap();
 }

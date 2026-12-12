@@ -1,6 +1,6 @@
 # ACP frontend
 
-This ordinary P1 frontend contribution uses the official ACP SDK v1 protocol
+This shared frontend contribution uses the official ACP SDK v1 protocol
 types and transport. The host supplies each session's composition and
 conversation, while the protocol only admits validated prompts through the
 selected typed ingress. Tool updates are correlated to the native tool result.
@@ -18,7 +18,21 @@ These are stdio ACP agents, not interactive terminal commands. This first
 slice supports initialize, session/new, session/prompt and session/cancel.
 The default fixture has in-memory history; persistent fixtures support session/load.
 Physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
-implicitly granting access. P2 uses the same frontend without special wiring.
+implicitly granting access. The [Advanced launcher](../phenix-agent-cli/README.md#advanced-acp-on-linux)
+uses the same ACP frontend for real providers.
+
+A managed Advanced host advertises the project environment, tool names,
+approval mode and recent turn count in
+`agentCapabilities._meta["io.github.matthis-k.phenix-ai/advanced"]`.
+The host requests a one-time decision through `session/request_permission`
+before a project tool can open its target. Dismissal, timeout and unknown
+choices grant nothing. A separate review of an interrupted read-only turn
+can authorize continuation without repeating the call.
+
+An Advanced end-turn response reports completed and failed tool counts and
+the last reported input and output token counts under
+`_meta["io.github.matthis-k.phenix-ai/turn"]`. Missing token counts are null.
+These observations cover the live turn. Replay never repeats a request.
 
 For a real OpenAI model, select an explicit credential source and a
 launcher-owned private directory on Unix:
@@ -32,7 +46,7 @@ phenix-agent run --frontend acp --profile local --provider openai \
 
 Each ACP session receives its own SQLite conversation under a newly created
 private directory. No client-controlled working directory or session ID is
-used as a storage path. Provider selection via ACP is not enabled; local file tools require explicit grants.
+used as a storage path. The local profile fixes the provider at launch and requires explicit file grants.
 
 Persistent fixtures accept an optional private session root:
 ```sh

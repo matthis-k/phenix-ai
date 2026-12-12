@@ -55,6 +55,11 @@ pub trait Management {
         Vec::new()
     }
 
+    /// Optional host-selected Advanced preset. The peer cannot request it.
+    fn advanced(&self) -> Option<Value> {
+        None
+    }
+
     fn can_list_sessions(&self) -> bool {
         false
     }
