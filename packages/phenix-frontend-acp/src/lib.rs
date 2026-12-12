@@ -31,6 +31,7 @@ pub use management::{AccountSelector, Management};
 pub use transport::{SessionAction, serve, serve_with_management};
 
 const OWNER: &str = "phenix.frontend.acp";
+const RECOVERY: &str = "io.github.matthis-k.phenix-ai/recovery";
 const INPUT: &str = "acp-sdk-prompt";
 const IMPORT: ImportSpec = ImportSpec::new("prompt", CONTRACTS_PLUGIN, PROMPT_CONTRACT);
 
@@ -182,11 +183,19 @@ impl Session {
             .recoveries()
             .map_err(|_| internal("recovery load failed"))?
         {
+            // A recovery is a journal notice, never a continuation of the
+            // last answer. Give ordinary ACP clients a message boundary too.
+            let mut meta = serde_json::Map::new();
+            meta.insert(RECOVERY.into(), true.into());
+            let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(recovery.summary())))
+                .message_id(acp::schema::v1::MessageId::new(format!(
+                    "recovery:{}",
+                    recovery.index
+                )))
+                .meta(meta);
             notify(SessionNotification::new(
                 session.to_owned(),
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                    TextContent::new(recovery.summary()),
-                ))),
+                SessionUpdate::AgentMessageChunk(chunk),
             ))?;
         }
         Ok(())
