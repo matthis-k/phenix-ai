@@ -131,6 +131,7 @@ fn external_tool_wake_completes_and_persists_acp_turn() {
         prompt(),
         &mut JobWorker::new().unwrap(),
         || Instant::now() >= deadline,
+        |_, _| false,
         |notice| {
             notices.push(notice);
             Ok(())
@@ -195,6 +196,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
         prompt(),
         &mut worker,
         || cancelled.load(Ordering::Acquire) || Instant::now() >= deadline,
+        |_, _| false,
         |_| Ok(()),
     );
     let waiting = cancellation.join().unwrap();
@@ -203,7 +205,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     assert!(!stale_wake.wake());
     assert!(
         session
-            .prompt(prompt(), &mut worker, || false, |_| Ok(()))
+            .prompt(prompt(), &mut worker, || false, |_, _| false, |_| Ok(()))
             .is_err()
     );
     let recovery = session.history.recoveries().unwrap().remove(0);
@@ -225,13 +227,25 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
             .unwrap()
             .contains("UNKNOWN")
     );
-    session
-        .history
-        .acknowledge(
-            &recovery,
-            "Fixture has no external effects; permit a new turn.".into(),
-        )
-        .unwrap();
+    let mut session = session.with_read_only_approval(ToolApproval::new("project", "fixture"));
+    let mut asked = false;
+    assert!(
+        session
+            .prompt(
+                prompt(),
+                &mut worker,
+                || false,
+                |id, title| {
+                    assert_eq!(id, format!("review-{}", recovery.index));
+                    assert!(title.contains("deferred") && title.contains("unknown"));
+                    asked = true;
+                    false
+                },
+                |_| Ok(())
+            )
+            .is_err()
+    );
+    assert!(asked && session.history.require_recovered().is_err());
     let wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
@@ -245,6 +259,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
         prompt(),
         &mut worker,
         || Instant::now() >= deadline,
+        |id, _| id.starts_with("review-"),
         |_| Ok(()),
     );
     assert!(notifier.join().unwrap());
@@ -353,6 +368,7 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
                     prompt(),
                     &mut JobWorker::new().unwrap(),
                     || false,
+                    |_, _| false,
                     |notice| {
                         if let SessionUpdate::AgentMessageChunk(chunk) = notice.update
                             && let ContentBlock::Text(text) = chunk.content
@@ -414,6 +430,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
+                |_, _| false,
                 |_| Ok(()),
             )
             .unwrap_err();
@@ -457,6 +474,7 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
+                |_, _| false,
                 |_| Ok(()),
             )
             .unwrap_err();
@@ -486,6 +504,7 @@ fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
+                |_, _| false,
                 |_| Ok(()),
             )
             .unwrap();
