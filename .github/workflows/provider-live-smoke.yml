@@ -1,6 +1,7 @@
 name: "Provider Live Smoke"
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - "packages/phenix-provider*/**"
       - "packages/phenix-agent-cli/**"
@@ -13,12 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: provider-live-smoke-${{ github.event.pull_request.number || github.ref }}
+  group: provider-live-smoke-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   probe:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -27,20 +28,28 @@ jobs:
       - name: Checkout exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
       - name: Build and verify installed executable
         run: nix build .#phenix-agent
-      - name: One anonymous streaming request
+      - name: One OpenRouter streaming request
         id: live
         shell: bash
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
+          if [[ -z "$OPENROUTER_API_KEY" ]]; then
+            echo "outcome=skipped" >> "$GITHUB_OUTPUT"
+            echo "::notice::Missing OpenRouter CI credential. Live inference unverified."
+            echo 'SKIPPED — OPENROUTER_API_KEY is unset.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           set +e
           printf 'Reply with a short greeting.\n' | ./result/bin/phenix-agent run \
-            --frontend terminal --profile local --provider ovhcloud-anonymous \
-            --connection api --protocol chat-completions --model Olala-v1.0-mini-7A1B \
-            --credential anonymous --database :memory: \
+            --frontend terminal --profile local --provider openrouter \
+            --connection api --protocol chat-completions --model openrouter/free \
+            --credential env:OPENROUTER_API_KEY --database :memory: \
             --provider-timeout-seconds=60 --provider-response-bytes=1048576 \
             > "$RUNNER_TEMP/phenix-live-response"
           code=$?
@@ -51,7 +60,7 @@ jobs:
             echo 'SKIPPED — upstream unavailable, rate-limited or transfer deadline; compatibility not established.' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$code" == 0 ]] && grep -q '[^[:space:]]' "$RUNNER_TEMP/phenix-live-response"; then
             echo "outcome=passed" >> "$GITHUB_OUTPUT"
-            echo 'PASSED — real anonymous inference settled with nonempty text.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'PASSED — OpenRouter inference settled with nonempty text.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "outcome=failed" >> "$GITHUB_OUTPUT"
             echo 'FAILED — build/runtime/protocol failure or empty output.' >> "$GITHUB_STEP_SUMMARY"

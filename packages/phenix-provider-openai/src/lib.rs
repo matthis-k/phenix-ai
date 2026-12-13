@@ -1,4 +1,4 @@
-//! Explicitly configured OpenAI Chat Completions provider.
+//! OpenAI API keys and ChatGPT accounts have separate catalogs and protocols.
 //! Uses the same ordinary Model contribution as mock providers. Model catalog
 //! observations require explicit provider and credential selection; no fallback.
 
@@ -13,6 +13,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 mod catalog;
+pub mod chatgpt;
+mod responses;
 mod stream;
 mod tools;
 
@@ -65,49 +67,101 @@ impl ModelProtocol for ChatCompletions {
     }
 
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
-        let ModelBuild {
-            provider,
-            model,
-            authority,
-            context,
-            codecs,
-            limits,
-        } = build;
-        let target = authority.target(self.route)?;
-        if model.trim().is_empty()
-            || limits.request_bytes == Some(0)
-            || limits.response_bytes == Some(0)
-            || limits.completion_tokens == Some(0)
-            || limits.timeout.is_some_and(|timeout| timeout.is_zero())
-        {
-            return Err(fail("invalid Chat Completions model configuration"));
-        }
-        let protocol = *self;
-        Ok(Model::new(
-            format!("{provider}-model"),
-            // Adapter capabilities do not prove capabilities of the selected
-            // remote model. Advertise only capabilities backed by model evidence.
-            ModelProfile::new(provider, model),
-            context,
-            move || Backend {
-                protocol,
-                endpoint: target.url().into(),
-                authorize: {
-                    let target = target.clone();
-                    Arc::new(move || target.authorize())
-                },
-                limits,
-                codecs: codecs.clone(),
-                turn: None,
-            },
-        ))
+        model(build, self.route, Wire::Chat(*self))
     }
+}
+
+struct Responses;
+
+impl ModelProtocol for Responses {
+    fn id(&self) -> &str {
+        "responses"
+    }
+
+    fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
+        Some(Arc::new(catalog::AccountCatalog::Plan))
+    }
+
+    fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
+        if build.limits.completion_tokens.is_some() {
+            return Err(fail("ChatGPT cannot enforce a completion token limit"));
+        }
+        model(build, "responses", Wire::Responses)
+    }
+}
+
+/// Each connection has exactly one model protocol. A ChatGPT session can
+/// never fall back to API-key billing or Chat Completions.
+pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
+    use phenix_provider::{
+        ApiKey, ConnectionDefinition, Endpoint, ProtocolDefinition, ProviderDefinition,
+    };
+    let endpoint = Endpoint::new("https://api.openai.com/v1")?;
+    let api = ConnectionDefinition::new(
+        "api",
+        endpoint.clone(),
+        ApiKey::bearer(),
+        vec![ProtocolDefinition::new(ChatCompletions::default())?],
+    )?
+    .with_verifier(catalog::AccountCatalog::Api);
+    let plan = ConnectionDefinition::new(
+        chatgpt::CONNECTION,
+        endpoint,
+        ApiKey::bearer(),
+        vec![ProtocolDefinition::new(Responses)?],
+    )?
+    .with_verifier(catalog::AccountCatalog::Plan);
+    ProviderDefinition::new("openai", vec![api, plan])
+}
+
+#[derive(Clone, Copy)]
+enum Wire {
+    Chat(ChatCompletions),
+    Responses,
+}
+
+fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failure> {
+    let ModelBuild {
+        provider,
+        model,
+        authority,
+        context,
+        codecs,
+        limits,
+    } = build;
+    let target = authority.target(route)?;
+    if model.trim().is_empty()
+        || limits.request_bytes == Some(0)
+        || limits.response_bytes == Some(0)
+        || limits.completion_tokens == Some(0)
+        || limits.timeout.is_some_and(|timeout| timeout.is_zero())
+    {
+        return Err(fail("invalid OpenAI model configuration"));
+    }
+    Ok(Model::new(
+        format!("{provider}-model"),
+        // Adapter capabilities do not prove capabilities of the selected
+        // remote model. Advertise only capabilities backed by model evidence.
+        ModelProfile::new(provider, model),
+        context,
+        move || Backend {
+            protocol,
+            endpoint: target.url().into(),
+            authorize: {
+                let target = target.clone();
+                Arc::new(move || target.authorize())
+            },
+            limits,
+            codecs: codecs.clone(),
+            turn: None,
+        },
+    ))
 }
 
 type Authorize = Arc<dyn Fn() -> Result<Authorization, Failure> + Send + Sync>;
 
 struct Backend {
-    protocol: ChatCompletions,
+    protocol: Wire,
     endpoint: String,
     authorize: Authorize,
     limits: Limits,
@@ -135,7 +189,10 @@ impl ModelBackend for Backend {
             }
         }
         let turn = self.turn.as_ref().expect("active turn");
-        let body = self.protocol.request(&profile.model, turn, self.limits)?;
+        let body = match self.protocol {
+            Wire::Chat(chat) => chat.request(&profile.model, turn, self.limits)?,
+            Wire::Responses => responses::request(&profile.model, turn, self.limits)?,
+        };
         let headers = (self.authorize)()?.into_headers();
         stream::start(
             self.endpoint.clone(),
@@ -144,6 +201,7 @@ impl ModelBackend for Backend {
             self.limits,
             turn.exchange.clone(),
             cancellation,
+            self.protocol,
         )
     }
 }

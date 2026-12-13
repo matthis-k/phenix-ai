@@ -20,6 +20,7 @@ struct Pending {
     wire: WireCall,
     call: ToolCall,
     text: String,
+    reasoning: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -60,7 +61,17 @@ impl Exchange {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn accept(&self, wire: WireCall, text: String) -> Result<ToolCall, Failure> {
+        self.accept_with_reasoning(wire, text, vec![])
+    }
+
+    pub(crate) fn accept_with_reasoning(
+        &self,
+        wire: WireCall,
+        text: String,
+        reasoning: Vec<Value>,
+    ) -> Result<ToolCall, Failure> {
         if wire.id.is_empty() {
             return Err(fail("missing OpenAI tool call ID"));
         }
@@ -94,6 +105,7 @@ impl Exchange {
             wire,
             call: call.clone(),
             text,
+            reasoning,
         });
         Ok(call)
     }
@@ -176,6 +188,9 @@ impl Turn {
         if result.invocation().call() != &pending.call {
             return Err(fail("OpenAI tool feedback mismatch"));
         }
+        // The encrypted reasoning items are valid only within this turn.
+        // Never persist them in the provider-neutral journal.
+        self.messages.extend(pending.reasoning);
         append_exchange(
             &mut self.messages,
             &pending.wire,

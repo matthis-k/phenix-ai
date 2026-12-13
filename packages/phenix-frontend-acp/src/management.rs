@@ -34,6 +34,30 @@ pub trait Management {
     fn providers(&mut self) -> acp::Result<Value>;
     fn capabilities(&mut self) -> acp::Result<Value>;
     fn status(&mut self, provider: &str, connection: &str) -> acp::Result<Value>;
+    fn auth_begin(
+        &mut self,
+        _provider: &str,
+        _connection: &str,
+        _method_id: &str,
+    ) -> acp::Result<Value> {
+        Err(acp::Error::method_not_found())
+    }
+    fn auth_poll(
+        &mut self,
+        _provider: &str,
+        _connection: &str,
+        _attempt_id: &str,
+    ) -> acp::Result<Value> {
+        Err(acp::Error::method_not_found())
+    }
+    fn auth_cancel(
+        &mut self,
+        _provider: &str,
+        _connection: &str,
+        _attempt_id: &str,
+    ) -> acp::Result<Value> {
+        Err(acp::Error::method_not_found())
+    }
     fn models(
         &mut self,
         _account: AccountSelector,
@@ -154,7 +178,41 @@ pub(crate) struct Revoke {
     profile_id: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/providers/auth/begin", response = Value)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthBegin {
+    scope: String,
+    provider_id: String,
+    connection_id: String,
+    method_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/providers/auth/poll", response = Value)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthPoll {
+    scope: String,
+    provider_id: String,
+    connection_id: String,
+    attempt_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/providers/auth/cancel", response = Value)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthCancel {
+    scope: String,
+    provider_id: String,
+    connection_id: String,
+    attempt_id: String,
+}
+
 pub(crate) enum Request {
+    AuthBegin(AuthBegin),
+    AuthPoll(AuthPoll),
+    AuthCancel(AuthCancel),
+
     Providers(ProviderList),
     Status(ProviderStatus),
     Models(ProviderModels),
@@ -188,6 +246,51 @@ impl Request {
                     return Err(super::invalid("invalid model catalog request"));
                 }
                 host.models(selector, request.cursor.as_deref(), request.limit)
+            }
+            Self::AuthBegin(request) if request.scope == "user" => {
+                let selector = AccountSelector {
+                    provider_id: request.provider_id,
+                    connection_id: request.connection_id,
+                    profile_id: request.method_id,
+                };
+                if !selector.valid() {
+                    return Err(super::invalid("invalid authorization selector"));
+                }
+                host.auth_begin(
+                    &selector.provider_id,
+                    &selector.connection_id,
+                    &selector.profile_id,
+                )
+            }
+            Self::AuthPoll(request) if request.scope == "user" => {
+                let selector = AccountSelector {
+                    provider_id: request.provider_id,
+                    connection_id: request.connection_id,
+                    profile_id: request.attempt_id,
+                };
+                if !selector.valid() {
+                    return Err(super::invalid("invalid authorization selector"));
+                }
+                host.auth_poll(
+                    &selector.provider_id,
+                    &selector.connection_id,
+                    &selector.profile_id,
+                )
+            }
+            Self::AuthCancel(request) if request.scope == "user" => {
+                let selector = AccountSelector {
+                    provider_id: request.provider_id,
+                    connection_id: request.connection_id,
+                    profile_id: request.attempt_id,
+                };
+                if !selector.valid() {
+                    return Err(super::invalid("invalid authorization selector"));
+                }
+                host.auth_cancel(
+                    &selector.provider_id,
+                    &selector.connection_id,
+                    &selector.profile_id,
+                )
             }
             Self::Capabilities => host.capabilities(),
             Self::Import(mut request) => {

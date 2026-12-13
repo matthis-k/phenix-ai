@@ -19,11 +19,7 @@ pub fn plugins() -> &'static PluginSet {
     static PROVIDERS: OnceLock<PluginSet> = OnceLock::new();
     PROVIDERS.get_or_init(|| {
         let definitions = [
-            chat(
-                "openai",
-                "https://api.openai.com/v1",
-                ChatCompletions::default(),
-            ),
+            phenix_provider_openai::definition().expect("trusted OpenAI declaration"),
             phenix_provider_openrouter::definition().expect("trusted OpenRouter declaration"),
             chat(
                 "opencode-zen",
@@ -175,13 +171,20 @@ mod tests {
         );
         assert_eq!(
             connection("openai")["supports_credential_verification"],
-            false
+            true
         );
         assert_eq!(
             connection("ovhcloud-anonymous")["requires_credential"],
             false
         );
         assert!(connection("openrouter").get("authenticated").is_none());
+        let plan = select("openai", "chatgpt").unwrap();
+        assert!(plan.supports_credential_verification());
+        assert_eq!(plan.protocol_ids().collect::<Vec<_>>(), vec!["responses"]);
+        assert_eq!(
+            connection("openai")["protocols"],
+            serde_json::json!(["chat-completions"])
+        );
     }
 
     #[test]

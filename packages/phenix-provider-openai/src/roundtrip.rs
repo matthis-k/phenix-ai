@@ -65,7 +65,12 @@ fn reply(socket: &mut TcpStream, frames: &[Value]) {
     for frame in frames {
         body.push_str(&format!("data: {frame}\n\n"));
     }
-    body.push_str("data: [DONE]\n\n");
+    if !frames
+        .iter()
+        .any(|frame| frame["type"] == "response.completed")
+    {
+        body.push_str("data: [DONE]\n\n");
+    }
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -80,7 +85,13 @@ fn delta(value: Value, finish: Value) -> Value {
 
 #[test]
 fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
-    for (advanced, omit_parallel) in [(false, false), (true, false), (true, true)] {
+    for (advanced, omit_parallel, plan) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
         let protocol = if omit_parallel {
             super::ChatCompletions::default().without_parallel_tool_calls_parameter()
         } else {
@@ -88,10 +99,12 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let endpoint = format!(
-            "http://{}/v1/chat/completions",
-            listener.local_addr().unwrap()
-        );
+        let route = if plan {
+            "responses"
+        } else {
+            "chat/completions"
+        };
+        let endpoint = format!("http://{}/v1/{route}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let accept = || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -111,6 +124,50 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             let expected = (!omit_parallel).then_some(json!(false));
             assert_eq!(body.get("parallel_tool_calls"), expected.as_ref());
             let name = if advanced { "tool_1" } else { "tool_0" };
+            if plan {
+                assert_eq!(body["input"][0]["content"], "look up the value");
+                assert_eq!(body["store"], false);
+                assert_eq!(body["stream"], true);
+                assert!(body.get("messages").is_none());
+                assert_eq!(body["tools"][0]["type"], "namespace");
+                assert_eq!(
+                    body["tools"][0]["tools"].as_array().unwrap().len(),
+                    if advanced { 2 } else { 1 }
+                );
+                let message = |text: &str| json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]});
+                reply(
+                    &mut first,
+                    &[
+                        json!({"type":"response.output_text.delta","delta":"looking"}),
+                        json!({"type":"response.completed","response":{"status":"completed","output":[
+                            {"type":"reasoning","encrypted_content":"opaque"},
+                            message("looking"),
+                            {"type":"function_call","namespace":"phenix","name":name,"call_id":"call_fixture","arguments":"{\"value\":\"query\"}"}
+                        ]}}),
+                    ],
+                );
+                drop(first);
+                let mut second = accept();
+                let body = read_request(&mut second, "rotated-key");
+                let input = &body["input"];
+                assert_eq!(input[1]["encrypted_content"], "opaque");
+                assert_eq!(input[2]["content"], "looking");
+                assert_eq!(input[3]["call_id"], "call_fixture");
+                assert_eq!(input[4]["type"], "function_call_output");
+                assert_eq!(input[4]["call_id"], "call_fixture");
+                let result: Value =
+                    serde_json::from_str(input[4]["output"].as_str().unwrap()).unwrap();
+                assert_eq!(result["output"], if advanced { 42 } else { 21 });
+                reply(
+                    &mut second,
+                    &[
+                        json!({"type":"response.output_text.delta","delta":"done"}),
+                        json!({"type":"response.completed","response":{"status":"completed",
+                        "output":[message("done")],"usage":{"input_tokens":22,"output_tokens":5}}}),
+                    ],
+                );
+                return;
+            }
             assert_eq!(
                 body["tools"].as_array().unwrap().len(),
                 if advanced { 2 } else { 1 }
@@ -193,7 +250,11 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     ModelProfile::new("openai", "fixture").capability("tools"),
                     context.clone(),
                     move || Backend {
-                        protocol,
+                        protocol: if plan {
+                            super::Wire::Responses
+                        } else {
+                            super::Wire::Chat(protocol)
+                        },
                         endpoint: endpoint.clone(),
                         authorize: fixture_authorize(credentials.clone()),
                         limits: Limits {
@@ -275,7 +336,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                 ModelProfile::new("openai", "fixture"),
                 context.clone(),
                 move || Backend {
-                    protocol: super::ChatCompletions::default(),
+                    protocol: super::Wire::Chat(super::ChatCompletions::default()),
                     endpoint: endpoint.clone(),
                     authorize: fixture_authorize(credentials.clone()),
                     limits: Limits {
