@@ -1,7 +1,7 @@
 //! Native account grants for the ACP management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
-    LocalFiles,
+    ChatTools, LocalFiles, advanced,
     binding::{self, Access, Binding, Model},
     chat_host, credentials, open_history, providers, session_database,
 };
@@ -44,6 +44,7 @@ pub struct Host {
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
     sessions: Option<(PathBuf, TurnLimits)>,
+    project: Option<std::fs::File>,
     anonymous: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
 }
@@ -288,13 +289,26 @@ impl Host {
             revision: 0,
             catalogs: BTreeMap::new(),
             sessions: None,
+            project: None,
             instances: BTreeMap::new(),
             anonymous,
         })
     }
 
-    pub fn enable_sessions(&mut self, root: PathBuf, limits: TurnLimits) {
+    pub fn enable_sessions(
+        &mut self,
+        root: PathBuf,
+        limits: TurnLimits,
+        project: Option<std::fs::File>,
+    ) {
+        self.project = project;
         self.sessions = Some((root, limits));
+    }
+
+    fn preset(&self) -> Option<binding::Preset> {
+        self.project
+            .as_ref()
+            .map(|_| binding::Preset::AdvancedProjectV1)
     }
 
     fn invalidate(&mut self, profile: &str) {
@@ -412,13 +426,21 @@ impl Host {
         instance: ProviderInstance,
     ) -> ManagementResult<Session> {
         let (_, limits) = self.sessions.as_ref().ok_or_else(denied)?;
-        let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
+        let (tools, approval) = if let Some(project) = &self.project {
+            let destination = format!("{} / {}", model.provider_id, model.model_id);
+            let (tools, approval) =
+                advanced::tools(project, &conversation, destination).map_err(|_| unavailable())?;
+            (tools, Some(approval))
+        } else {
+            let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
+            (ChatTools::basic(&files).map_err(|_| unavailable())?, None)
+        };
         let host = chat_host(
             &instance,
             &conversation,
             &model.protocol_id,
             &model.model_id,
-            &files,
+            tools,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
@@ -429,8 +451,12 @@ impl Host {
         if let Some(previous) = self.instances.insert(id.into(), instance) {
             previous.revoke();
         }
-        Ok(Session::new(host, conversation, *limits)
-            .with_unavailability_check(crate::upstream_unavailable))
+        let session = Session::new(host, conversation, *limits)
+            .with_unavailability_check(crate::upstream_unavailable);
+        Ok(match approval {
+            Some(gate) => session.with_read_only_approval(gate),
+            None => session,
+        })
     }
 }
 
@@ -617,6 +643,10 @@ impl Management for Host {
         }
     }
 
+    fn advanced(&self) -> Option<Value> {
+        self.project.as_ref().map(|_| advanced::capabilities())
+    }
+
     fn anonymous_models(&self) -> Vec<Value> {
         self.anonymous.iter().map(anonymous_offer).collect()
     }
@@ -642,7 +672,7 @@ impl Management for Host {
         } else {
             self.select_account(selection)?
         };
-        let binding = Binding::new(id, cwd, model, access).map_err(|_| denied())?;
+        let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
         let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
         binding::create(&registry, &binding).map_err(|_| unavailable())?;
@@ -695,7 +725,7 @@ impl Management for Host {
             let Ok(Some(binding)) = binding::read(&registry) else {
                 continue;
             };
-            if !binding.matches(id, cwd) {
+            if !binding.matches(id, cwd, self.preset()) {
                 continue;
             }
             let model = binding.model;
@@ -730,7 +760,7 @@ impl Management for Host {
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let binding = binding::read(&registry)
             .map_err(|_| denied())?
-            .filter(|value| value.matches(id, cwd))
+            .filter(|value| value.matches(id, cwd, self.preset()))
             .ok_or_else(denied)?;
         let model = &binding.model;
         let instance = match binding.access {

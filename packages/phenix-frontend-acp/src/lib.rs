@@ -21,6 +21,8 @@ use acp::schema::v1::{
 };
 use agent_client_protocol as acp;
 
+mod approval;
+pub use approval::ToolApproval;
 mod management;
 #[cfg(test)]
 mod tests;
@@ -114,6 +116,7 @@ pub struct Session {
     history: Conversation,
     turn_number: u64,
     echo_live_user: bool,
+    approval: Option<ToolApproval>,
     unavailable: fn(&(dyn std::error::Error + 'static)) -> bool,
     limits: TurnLimits,
 }
@@ -125,9 +128,17 @@ impl Session {
             history,
             turn_number: 0,
             echo_live_user: false,
+            approval: None,
             unavailable: |_| false,
             limits,
         }
+    }
+
+    /// Only for read-only compositions with a matching resource gate.
+    /// Enables explicit review of interrupted attempts through ACP.
+    pub fn with_read_only_approval(mut self, approval: ToolApproval) -> Self {
+        self.approval = Some(approval);
+        self
     }
 
     /// Let the launcher recognize transient upstream failures without
@@ -206,10 +217,17 @@ impl Session {
         request: PromptRequest,
         worker: &mut JobWorker,
         mut cancelled: impl FnMut() -> bool,
+        mut ask: impl FnMut(&str, &str) -> bool,
         mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
     ) -> acp::Result<PromptResponse> {
         let session = request.session_id.to_string();
         let input = decode(request)?;
+        if let Some(gate) = &self.approval {
+            gate.review(&self.history, &mut ask, &mut cancelled)?;
+            if cancelled() {
+                return Ok(PromptResponse::new(StopReason::Cancelled));
+            }
+        }
         self.history
             .require_recovered()
             .map_err(|error| invalid(&error.to_string()))?;
@@ -220,6 +238,8 @@ impl Session {
             .turn_number
             .checked_add(1)
             .ok_or_else(|| internal("turn limit"))?;
+        let guard = approval::TurnGuard(self.approval.clone());
+        let mut stats = TurnStats::default();
         let mut projection = Projection::live(session, self.turn_number);
         let generation = self
             .host
@@ -260,12 +280,26 @@ impl Session {
             })? {
                 ConversationPoll::Events(events) => {
                     for event in events {
+                        stats.observe(&event);
                         if let Some(update) = projection.event(event)? {
+                            let requested = matches!(update.update, SessionUpdate::ToolCall(_));
                             notify(update)?;
+                            if requested
+                                && let Some(gate) = &guard.0
+                                && let Some((id, call)) = &projection.pending
+                            {
+                                gate.request(id, call, &mut ask);
+                            }
                         }
                     }
                 }
-                ConversationPoll::ToolFinished(result) => notify(projection.finished(result)?)?,
+                ConversationPoll::ToolFinished(result) => {
+                    stats.tools += 1;
+                    if result.outcome().failure().is_some() {
+                        stats.failed += 1;
+                    }
+                    notify(projection.finished(result)?)?;
+                }
                 ConversationPoll::Job(job) => {
                     let Some(completion) = worker
                         .execute(job, &mut cancelled)
@@ -281,7 +315,11 @@ impl Session {
                     if projection.pending.is_some() {
                         return Err(internal("unpaired tool notification"));
                     }
-                    return Ok(PromptResponse::new(StopReason::EndTurn));
+                    let mut response = PromptResponse::new(StopReason::EndTurn);
+                    if guard.0.is_some() {
+                        response.meta = Some(stats.metadata());
+                    }
+                    return Ok(response);
                 }
                 ConversationPoll::Waiting => {
                     wake.wait_timeout(std::time::Duration::from_millis(10));
@@ -291,6 +329,37 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct TurnStats {
+    tools: u64,
+    failed: u64,
+    input: Option<u64>,
+    output: Option<u64>,
+}
+
+impl TurnStats {
+    fn observe(&mut self, event: &AgentEvent) {
+        if let AgentEvent::ProviderStatus(report) = event
+            && let Some(usage) = &report.status.usage
+        {
+            self.input = usage.input_tokens;
+            self.output = usage.output_tokens;
+        }
+    }
+
+    fn metadata(self) -> serde_json::Map<String, serde_json::Value> {
+        let mut meta = serde_json::Map::new();
+        meta.insert(
+            "io.github.matthis-k.phenix-ai/turn".into(),
+            serde_json::json!({
+                "toolCalls": self.tools, "failedTools": self.failed,
+                "lastInputTokens": self.input, "lastOutputTokens": self.output,
+            }),
+        );
+        meta
     }
 }
 

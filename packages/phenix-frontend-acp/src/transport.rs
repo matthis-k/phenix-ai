@@ -350,6 +350,12 @@ pub fn serve_with_management(
                             if managed_selection {
                                 meta.insert(MODEL_SELECTION.into(), true.into());
                                 if let Some(host) = management.as_ref() {
+                                    if let Some(advanced) = host.advanced() {
+                                        meta.insert(
+                                            "io.github.matthis-k.phenix-ai/advanced".into(),
+                                            advanced,
+                                        );
+                                    }
                                     let models = host.anonymous_models();
                                     if !models.is_empty() {
                                         meta.insert(ANONYMOUS_MODELS.into(), models.into());
@@ -474,10 +480,14 @@ pub fn serve_with_management(
                 let result = if !initialized {
                     Err(invalid("initialize required"))
                 } else if let Some(session) = sessions.get_mut(&request.session_id.to_string()) {
+                    let id = request.session_id.to_string();
+                    let cancelled =
+                        || closed.load(Ordering::Acquire) || flag.load(Ordering::Acquire);
                     session.prompt(
                         request,
                         &mut worker,
-                        || closed.load(Ordering::Acquire) || flag.load(Ordering::Acquire),
+                        cancelled,
+                        |call, title| super::approval::ask(&peer, &id, call, title, cancelled),
                         |update| peer.send_notification(update),
                     )
                 } else {

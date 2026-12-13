@@ -19,8 +19,11 @@ pub const LIST: &str = "workspace-list";
 const MAX_BYTES: usize = 128 * 1024;
 const MAX_ENTRIES: usize = 512;
 
+type Approval = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 pub struct Workspace {
     root: File,
+    approval: Option<Approval>,
 }
 
 impl Workspace {
@@ -28,10 +31,30 @@ impl Workspace {
         if !root.metadata().map_err(|e| e.to_string())?.is_dir() {
             return Err("workspace grant must be a directory".into());
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            approval: None,
+        })
+    }
+
+    /// Require a host decision for each read or listing. The host can
+    /// consume a single-use permit for the exact operation and argument.
+    pub fn with_approval(
+        mut self,
+        check: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.approval = Some(std::sync::Arc::new(check));
+        self
     }
 
     fn open(&self, path: &str, directory: bool) -> Result<File, String> {
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|check| !check(if directory { LIST } else { READ }, path))
+        {
+            return Err("project access denied".into());
+        }
         let flags = if directory {
             OFlags::RDONLY | OFlags::DIRECTORY
         } else {

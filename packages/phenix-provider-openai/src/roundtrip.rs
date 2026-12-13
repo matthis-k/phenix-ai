@@ -80,7 +80,12 @@ fn delta(value: Value, finish: Value) -> Value {
 
 #[test]
 fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
-    for advanced in [false, true] {
+    for (advanced, omit_parallel) in [(false, false), (true, false), (true, true)] {
+        let protocol = if omit_parallel {
+            super::ChatCompletions::default().without_parallel_tool_calls_parameter()
+        } else {
+            super::ChatCompletions::default()
+        };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!(
@@ -103,7 +108,8 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             };
             let mut first = accept();
             let body = read_request(&mut first, "fixture-key");
-            assert_eq!(body["parallel_tool_calls"], false);
+            let expected = (!omit_parallel).then_some(json!(false));
+            assert_eq!(body.get("parallel_tool_calls"), expected.as_ref());
             let name = if advanced { "tool_1" } else { "tool_0" };
             assert_eq!(
                 body["tools"].as_array().unwrap().len(),
@@ -137,6 +143,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
 
             let mut second = accept();
             let body = read_request(&mut second, "rotated-key");
+            assert_eq!(body.get("parallel_tool_calls"), expected.as_ref());
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3);
             assert_eq!(messages[1]["content"], "looking");
@@ -186,6 +193,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     ModelProfile::new("openai", "fixture").capability("tools"),
                     context.clone(),
                     move || Backend {
+                        protocol,
                         endpoint: endpoint.clone(),
                         authorize: fixture_authorize(credentials.clone()),
                         limits: Limits {
@@ -267,6 +275,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                 ModelProfile::new("openai", "fixture"),
                 context.clone(),
                 move || Backend {
+                    protocol: super::ChatCompletions::default(),
                     endpoint: endpoint.clone(),
                     authorize: fixture_authorize(credentials.clone()),
                     limits: Limits {

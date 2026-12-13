@@ -75,7 +75,8 @@ pub fn plugins() -> &'static PluginSet {
                 Endpoint::new("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1")
                     .expect("trusted OVHcloud endpoint"),
                 Anonymous,
-                ChatCompletions::with_routes("chat/completions", None),
+                ChatCompletions::with_routes("chat/completions", None)
+                    .without_parallel_tool_calls_parameter(),
             )
             .expect("trusted anonymous provider declaration"),
         ];

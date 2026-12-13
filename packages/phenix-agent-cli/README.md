@@ -401,6 +401,40 @@ Send one complete choice as the `modelSelection` value on `session/new`.
 Only that explicit selection enables anonymous inference. The provider
 receives your prompts and chat history. The managed launcher grants no tools.
 
+### Advanced ACP on Linux
+
+Launch from the project directory. Keep session storage private and outside
+the project. Select a model with tool calling support in the ACP client.
+
+```sh
+phenix-agent run --frontend acp --profile advanced --workspace "$(pwd -P)" \
+  --session-root /private/sessions --max-tool-calls 8 \
+  --credential-store keyring --grant-provider openrouter/api
+```
+
+The same anonymous grant works for model selection. Actual tool use depends
+on the selected model. Advanced adds these tools to the provider request.
+
+| Environment | Operation | Authority |
+| --- | --- | --- |
+| project | workspace-list | Approve one directory listing, up to 512 names |
+| project | workspace-read | Approve one UTF-8 file, up to 128 KiB |
+| local | history-search | Search completed messages in this chat, up to six excerpts |
+
+Review the provider, root and relative path before allowing a request.
+Approval shares that result with the provider and saves it in plaintext in
+the conversation. The result can remain in future context. Denying a new
+read does not remove previously shared content. Project reads reject links
+and mount crossings. This preset accepts no command or write grants.
+
+The model receives the latest 12 completed turns and reviewed interruptions.
+The client can replay the full history. An interrupted tool attempt requires
+explicit review before the next prompt. Review never repeats the operation.
+Both presets can share an account store. Run one launcher per session root
+at a time. Listing and reopening require the original preset.
+
+### Reopen managed and Advanced conversations
+
 Use `session/list` to find conversations in the launcher's project.
 Follow `nextCursor` for more results. Listing reads local binding metadata
 only. A listed chat can still fail verification when you open it.
