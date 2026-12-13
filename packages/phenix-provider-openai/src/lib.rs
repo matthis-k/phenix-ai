@@ -23,9 +23,11 @@ mod roundtrip;
 
 /// Chat Completions protocol adapter; provider identity and request
 /// authorization are supplied by the selected provider declaration.
+#[derive(Clone, Copy)]
 pub struct ChatCompletions {
     route: &'static str,
     catalog: Option<&'static str>,
+    send_parallel_tool_calls: bool,
 }
 
 impl Default for ChatCompletions {
@@ -36,7 +38,19 @@ impl Default for ChatCompletions {
 
 impl ChatCompletions {
     pub fn with_routes(route: &'static str, catalog: Option<&'static str>) -> Self {
-        Self { route, catalog }
+        Self {
+            route,
+            catalog,
+            send_parallel_tool_calls: true,
+        }
+    }
+
+    /// Some compatible endpoints reject even `parallel_tool_calls: false`.
+    /// Omit the field for those declarations. The decoder still enforces a
+    /// single sequential call, regardless of provider defaults.
+    pub fn without_parallel_tool_calls_parameter(mut self) -> Self {
+        self.send_parallel_tool_calls = false;
+        self
     }
 }
 
@@ -68,6 +82,7 @@ impl ModelProtocol for ChatCompletions {
         {
             return Err(fail("invalid Chat Completions model configuration"));
         }
+        let protocol = *self;
         Ok(Model::new(
             format!("{provider}-model"),
             // Adapter capabilities do not prove capabilities of the selected
@@ -75,6 +90,7 @@ impl ModelProtocol for ChatCompletions {
             ModelProfile::new(provider, model),
             context,
             move || Backend {
+                protocol,
                 endpoint: target.url().into(),
                 authorize: {
                     let target = target.clone();
@@ -91,6 +107,7 @@ impl ModelProtocol for ChatCompletions {
 type Authorize = Arc<dyn Fn() -> Result<Authorization, Failure> + Send + Sync>;
 
 struct Backend {
+    protocol: ChatCompletions,
     endpoint: String,
     authorize: Authorize,
     limits: Limits,
@@ -118,7 +135,7 @@ impl ModelBackend for Backend {
             }
         }
         let turn = self.turn.as_ref().expect("active turn");
-        let body = request(&profile.model, turn, self.limits)?;
+        let body = self.protocol.request(&profile.model, turn, self.limits)?;
         let headers = (self.authorize)()?.into_headers();
         stream::start(
             self.endpoint.clone(),
@@ -131,28 +148,32 @@ impl ModelBackend for Backend {
     }
 }
 
-fn request(model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
-    let mut body = json!({
-        "model": model,
-        "messages": turn.messages,
-        "stream": true,
-        "stream_options": {"include_usage": true},
-        "n": 1,
-    });
-    if let Some(tokens) = limits.completion_tokens {
-        body["max_completion_tokens"] = json!(tokens);
+impl ChatCompletions {
+    fn request(&self, model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+        let mut body = json!({
+            "model": model,
+            "messages": turn.messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "n": 1,
+        });
+        if let Some(tokens) = limits.completion_tokens {
+            body["max_completion_tokens"] = json!(tokens);
+        }
+        let declarations = turn.exchange.declarations();
+        if !declarations.is_empty() {
+            body["tools"] = json!(declarations);
+            if self.send_parallel_tool_calls {
+                body["parallel_tool_calls"] = json!(false);
+            }
+        }
+        let bytes =
+            serde_json::to_vec(&body).map_err(|_| fail("OpenAI request serialization failed"))?;
+        if limits.request_bytes.is_some_and(|max| bytes.len() > max) {
+            return Err(fail("OpenAI request exceeds byte limit"));
+        }
+        Ok(bytes)
     }
-    let declarations = turn.exchange.declarations();
-    if !declarations.is_empty() {
-        body["tools"] = json!(declarations);
-        body["parallel_tool_calls"] = json!(false);
-    }
-    let bytes =
-        serde_json::to_vec(&body).map_err(|_| fail("OpenAI request serialization failed"))?;
-    if limits.request_bytes.is_some_and(|max| bytes.len() > max) {
-        return Err(fail("OpenAI request exceeds byte limit"));
-    }
-    Ok(bytes)
 }
 
 fn fail(message: impl Into<String>) -> Failure {
@@ -176,18 +197,22 @@ mod tests {
             ..Default::default()
         };
         let turn = tools::Turn::new("second", &context, &Codecs::new()).unwrap();
-        let bytes = request("example", &turn, Limits::default()).unwrap();
+        let protocol = ChatCompletions::default();
+        let bytes = protocol
+            .request("example", &turn, Limits::default())
+            .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(body.get("max_completion_tokens").is_none());
-        let capped = request(
-            "example",
-            &turn,
-            Limits {
-                completion_tokens: Some(17),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let capped = protocol
+            .request(
+                "example",
+                &turn,
+                Limits {
+                    completion_tokens: Some(17),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&capped).unwrap()["max_completion_tokens"],
             17
@@ -199,15 +224,16 @@ mod tests {
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert!(
-            request(
-                "example",
-                &turn,
-                Limits {
-                    request_bytes: Some(1),
-                    ..Default::default()
-                },
-            )
-            .is_err()
+            protocol
+                .request(
+                    "example",
+                    &turn,
+                    Limits {
+                        request_bytes: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .is_err()
         );
     }
 }

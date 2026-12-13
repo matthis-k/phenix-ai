@@ -367,6 +367,38 @@ mod tests {
     }
 
     #[test]
+    fn sequential_decoder_accepts_split_arguments_and_rejects_parallel_calls() {
+        let first = serde_json::json!({"index":0,"id":"call","type":"function","function":{"name":"tool_2"}});
+        let frame = |calls: Value| {
+            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls}}]}).to_string()
+        };
+        let mut decoder = Decoder::new(4096);
+        decoder.frame(&frame(serde_json::json!([first]))).unwrap();
+        for part in [r#"{"value":"sample"#, r#".txt"}"#] {
+            decoder
+                .frame(&frame(
+                    serde_json::json!([{"index":0,"function":{"arguments":part}}]),
+                ))
+                .unwrap();
+        }
+        decoder.frame(r#"{"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"role":"assistant"}}]}"#).unwrap();
+        decoder.frame("[DONE]").unwrap();
+        let call = decoder.finish().unwrap().call.unwrap();
+        assert_eq!(call.name, "tool_2");
+        assert_eq!(call.arguments, r#"{"value":"sample.txt"}"#);
+
+        let second = serde_json::json!({"index":1,"id":"next","type":"function","function":{"name":"tool_1"}});
+        assert!(
+            Decoder::new(4096)
+                .frame(&frame(serde_json::json!([first, second])))
+                .is_err()
+        );
+        let mut decoder = Decoder::new(4096);
+        decoder.frame(&frame(serde_json::json!([first]))).unwrap();
+        assert!(decoder.frame(&frame(serde_json::json!([second]))).is_err());
+    }
+
+    #[test]
     fn rejects_truncation_overflow_and_unexpected_terminal() {
         let mut decoder = Decoder::new(4096);
         decoder.feed(FIRST.as_bytes(), |_| Ok(())).unwrap();
