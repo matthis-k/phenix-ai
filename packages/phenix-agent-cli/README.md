@@ -111,8 +111,7 @@ and native model contribution. The terminal and ACP launchers use the same
 inventory; adding a standard bearer-auth compatible endpoint does not require
 editing either frontend, the graph, or credential management.
 
-These declarations target the documented Chat Completions interfaces, not every
-model or feature a provider advertises. Live interoperability remains unverified.
+The API connections use Chat Completions. The managed ChatGPT connection uses Responses. Live interoperability remains unverified.
 In particular, reasoning continuation, parallel tool calls, provider-specific
 request parameters, usage reporting and native protocol support require separate
 acceptance. A catalog lists observations, not executable offers.
@@ -173,8 +172,10 @@ printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal -
   --provider-timeout-seconds=60 --provider-response-bytes=1048576
 ```
 
-The standalone **Provider Live Smoke** workflow builds the exact candidate
-and performs one request. It is not part of the offline flake check.
+The standalone **Provider Live Smoke** workflow uses OpenRouter on trusted
+main revisions. It sends a synthetic prompt to `openrouter/free` with the
+repository secret `OPENROUTER_API_KEY`. Missing credentials skip live
+verification. Pull requests and offline checks need no provider credentials.
 A completed nonempty stream passes; exit 75 means an inconclusive upstream
 HTTP 429/5xx, known DNS/connect failure or an explicit transfer deadline
 (including after response bytes arrive), and emits a SKIPPED notice rather
@@ -335,8 +336,7 @@ memory and verifies it remotely before replacing the named OS Secret Service
 slot. Rejection, unavailable verification, cancellation, or unsupported
 verification leaves the existing slot unchanged. No environment variable or
 plaintext fallback is needed. A private file slot remains an explicit host
-choice. Only providers declaring a real key verifier can use this operation;
-currently OpenRouter. Successful enrollment is not quota or model entitlement
+choice. OpenRouter checks its current-key endpoint and OpenAI checks the authenticated API model catalog. Successful enrollment is not quota or model entitlement
 proof. A subsequent run selects the exact same credential source.
 
 The managed Neovim launcher uses the native enrollment operation with its
@@ -371,8 +371,8 @@ ACP `session/new` request must include
 and `revision` from that catalog. Stale or unoffered selections are denied.
 The host verifies the exact credential again before composing, and refuses
 a changed credential on subsequent requests. Local credential removal or
-replacement revokes current instances. Remote OAuth and remote key
-revocation remain separate provider operations.
+replacement revokes current instances. Removing an API key only deletes its
+local copy. ChatGPT sign-out also attempts to revoke the renewable session.
 
 
 For an installed editor launcher, use `--grant-provider openrouter/api`
@@ -383,6 +383,27 @@ The registry contains UUID metadata only; the secret stays in Secret Service.
 This initially provisions one Personal profile per connection; additional
 independent account identities can be explicitly granted. No automatic
 provider routing or account pool is involved.
+
+### Shared Basic and Advanced accounts
+
+Use the following grants for either managed preset on Linux with an unlocked
+Secret Service. Choose a provider in `:Phenix auth`. The browser must share the
+host's loopback interface.
+
+| Grant | Authentication | Inference |
+| --- | --- | --- |
+| `--grant-provider openai/api` | OpenAI API key | Chat Completions |
+| `--grant-provider openai/chatgpt` | Sign in with ChatGPT | Account-specific models via streaming Responses |
+| `--grant-provider openrouter/api` | OpenRouter API key | Chat Completions |
+
+The ChatGPT grant uses one local registration per launcher root. The host
+checks PKCE, state, signed identity and plan permission before enrollment.
+The ACP client sees a browser URL and an attempt ID. Tokens stay in Secret
+Service. Refresh keeps the enrollment. Signing in again creates a fresh
+enrollment and invalidates earlier sessions. Raw key import, environment
+binding and direct terminal credential selection are disabled for ChatGPT.
+The Responses connection sends the selected history with `store: false`.
+See [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source).
 
 ### Anonymous model selection and replay
 
@@ -409,7 +430,8 @@ the project. Select a model with tool calling support in the ACP client.
 ```sh
 phenix-agent run --frontend acp --profile advanced --workspace "$(pwd -P)" \
   --session-root /private/sessions --max-tool-calls 8 \
-  --credential-store keyring --grant-provider openrouter/api
+  --credential-store keyring --grant-provider openrouter/api \
+  --grant-provider openai/api --grant-provider openai/chatgpt
 ```
 
 The same anonymous grant works for model selection. Actual tool use depends

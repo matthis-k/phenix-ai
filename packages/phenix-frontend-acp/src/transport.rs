@@ -169,6 +169,9 @@ pub fn serve_with_management(
     let list = tx.clone();
     let providers = tx.clone();
     let status = tx.clone();
+    let auth_begin = tx.clone();
+    let auth_poll = tx.clone();
+    let auth_cancel = tx.clone();
     let models = tx.clone();
     let capabilities = tx.clone();
     let import = tx.clone();
@@ -217,6 +220,33 @@ pub fn serve_with_management(
                 submit(
                     &status,
                     Command::Manage(management::Request::Status(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::AuthBegin, reply, _peer| {
+                submit(
+                    &auth_begin,
+                    Command::Manage(management::Request::AuthBegin(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::AuthPoll, reply, _peer| {
+                submit(
+                    &auth_poll,
+                    Command::Manage(management::Request::AuthPoll(request), reply),
+                )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::AuthCancel, reply, _peer| {
+                submit(
+                    &auth_cancel,
+                    Command::Manage(management::Request::AuthCancel(request), reply),
                 )
             },
             acp::on_receive_request!(),
