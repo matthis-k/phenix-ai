@@ -93,7 +93,8 @@ fn search(history: &Conversation, query: String) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn tools(
+pub fn extend(
+    mut base: ChatTools,
     root: &File,
     conversation: &Conversation,
     destination: String,
@@ -113,25 +114,24 @@ pub fn tools(
         BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
     );
     let history = conversation.clone();
-    let local = Environment::new().with_tool(
+    base.local = base.local.with_tool(
         Tool::new(SEARCH, move |query: String| search(&history, query))
             .description("Search completed user and assistant messages in this session by literal text. Returns up to six recent excerpts."),
     );
-    let mut codecs = Codecs::new();
-    codecs.register(phenix_provider_json::text())?;
-    Ok((
-        ChatTools {
-            local,
-            additional: BTreeMap::from([(PROJECT.into(), project)]),
-            codecs,
-            context_turns: Some(RECENT),
-        },
-        approval,
-    ))
+    if base.additional.insert(PROJECT.into(), project).is_some() {
+        return Err(io::Error::other("duplicate project environment").into());
+    }
+    let text = phenix_provider_json::text();
+    if base.codecs.get(text.native()).is_none() {
+        base.codecs.register(text)?;
+    }
+    base.context_turns = Some(RECENT);
+    Ok((base, approval))
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn tools(
+pub fn extend(
+    _: ChatTools,
     _: &File,
     _: &Conversation,
     _: String,
@@ -145,7 +145,8 @@ pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError>
     use super::{Composition, MockModel, harness};
     phenix_frontend_acp::serve(false, move |_, _, _| {
         let conversation = super::history(":memory:")?;
-        let (tools, gate) = tools(&root, &conversation, "offline fixture".into())?;
+        let base = ChatTools::basic(&LocalFiles::parse(&[])?)?;
+        let (tools, gate) = extend(base, &root, &conversation, "offline fixture".into())?;
         let host = harness::compose(
             |_| MockModel {
                 environment: PROJECT.into(),
@@ -212,4 +213,65 @@ fn project_accepts_only_the_launch_directory_and_no_other_grants() {
     assert!(project(&[format!("workspace={}", path.parent().unwrap().display())]).is_err());
     assert!(project(&[grant.clone(), "other=/file".into()]).is_err());
     assert!(project(&[grant]).is_ok());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
+    use super::{Composition, MockModel, harness};
+    use std::collections::BTreeSet;
+    let compose = |advanced: bool| {
+        let history = super::history(":memory:").unwrap();
+        // Nonempty base exercises local grants, extra environments and a preloaded codec.
+        let files =
+            LocalFiles::parse(&[format!("sample={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))])
+                .unwrap();
+        let mut base = ChatTools::basic(&files).unwrap();
+        base.additional.insert(
+            "other".into(),
+            Environment::new().with_tool(Tool::new("echo", |text: String| Ok(text))),
+        );
+        let tools = if advanced {
+            extend(base, &File::open(".").unwrap(), &history, "test".into())
+                .unwrap()
+                .0
+        } else {
+            base
+        };
+        let host = harness::compose(
+            |context| {
+                let bindings = tools.codecs.bind(&context.tools).unwrap();
+                assert!(bindings.iter().any(|b| b.environment() == "other"));
+                assert!(
+                    bindings
+                        .iter()
+                        .any(|b| b.descriptor().name == super::READ_TEXT)
+                );
+                MockModel::default()
+            },
+            tools.local,
+            tools.additional,
+            Composition {
+                extensions: vec![history.extension(), phenix_frontend_acp::extension()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut plugins = BTreeSet::new();
+        for snapshot in host.plugins().snapshots() {
+            plugins.insert((snapshot.name().to_owned(), String::new(), String::new()));
+            for (owner, kind, id) in snapshot.keys() {
+                plugins.insert((owner.to_owned(), kind.to_owned(), id.to_owned()));
+            }
+        }
+        plugins
+    };
+    let basic = compose(false);
+    let advanced = compose(true);
+    assert!(
+        basic.is_subset(&advanced),
+        "lost {:?}",
+        basic.difference(&advanced)
+    );
+    assert!(advanced.len() > basic.len());
 }

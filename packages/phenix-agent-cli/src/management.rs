@@ -426,14 +426,15 @@ impl Host {
         instance: ProviderInstance,
     ) -> ManagementResult<Session> {
         let (_, limits) = self.sessions.as_ref().ok_or_else(denied)?;
+        let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
+        let base = ChatTools::basic(&files).map_err(|_| unavailable())?;
         let (tools, approval) = if let Some(project) = &self.project {
             let destination = format!("{} / {}", model.provider_id, model.model_id);
-            let (tools, approval) =
-                advanced::tools(project, &conversation, destination).map_err(|_| unavailable())?;
+            let (tools, approval) = advanced::extend(base, project, &conversation, destination)
+                .map_err(|_| unavailable())?;
             (tools, Some(approval))
         } else {
-            let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
-            (ChatTools::basic(&files).map_err(|_| unavailable())?, None)
+            (base, None)
         };
         let host = chat_host(
             &instance,
