@@ -329,9 +329,32 @@ pub trait CredentialVerifier: Send + Sync {
     fn verify(&self, context: ObservationContext<'_>) -> Result<CredentialVerification, Failure>;
 }
 
+/// A label is for display only. Always use the exact provider ID for
+/// selection, persistence, authorization checks and inference.
+pub struct ModelListing {
+    pub id: String,
+    pub label: Option<String>,
+}
+
+impl From<String> for ModelListing {
+    fn from(id: String) -> Self {
+        Self { id, label: None }
+    }
+}
+
 /// Catalog observations are not executable offers or proof of login.
 pub trait ModelDiscovery: Send + Sync {
     fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure>;
+
+    /// Providers can return display names from the same observation without
+    /// a second request or a cache shared between accounts.
+    fn listings(&self, context: ObservationContext<'_>) -> Result<Vec<ModelListing>, Failure> {
+        Ok(self
+            .discover(context)?
+            .into_iter()
+            .map(ModelListing::from)
+            .collect())
+    }
 }
 
 pub struct ModelCatalog {
@@ -344,6 +367,7 @@ pub struct ModelCatalog {
     pub account: AccountIdentity,
     pub instance: InstanceId,
     pub models: Vec<String>,
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -792,8 +816,8 @@ impl ProviderInstance {
         if cancelled() {
             return Err(fail("model catalog request cancelled"));
         }
-        let models = discovery
-            .discover(ObservationContext {
+        let listings = discovery
+            .listings(ObservationContext {
                 authority: &self.authority,
                 limits,
                 cancelled: &cancelled,
@@ -803,7 +827,18 @@ impl ProviderInstance {
             return Err(fail("model catalog request cancelled"));
         }
         require_active(&self.authority.active)?;
+        let mut labels = std::collections::BTreeMap::new();
+        let models = listings
+            .into_iter()
+            .map(|listing| {
+                if let Some(label) = listing.label {
+                    labels.insert(listing.id.clone(), label);
+                }
+                listing.id
+            })
+            .collect();
         Ok(ModelCatalog {
+            labels,
             plugin: self.factory.plugin.clone(),
             revision: self.factory.revision,
             provider: self.factory.provider.clone(),
@@ -1186,6 +1221,7 @@ mod tests {
         assert_eq!(catalog.account.id, bound.account().id);
         assert_eq!(catalog.instance, bound.id());
         assert_eq!(catalog.models, vec!["observed".to_owned()]);
+        assert!(catalog.labels.is_empty());
         let alternate = bound
             .discover(&plugins, "alternate", Limits::default(), || false)
             .unwrap();

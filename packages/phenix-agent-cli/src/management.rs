@@ -145,6 +145,25 @@ fn anonymous_offer(model: &Model) -> Value {
     })
 }
 
+// The ACP client distinguishes removal from the local keyring and
+// confirmation by the issuer. Never report a remote sign-out on failure.
+fn sign_out_result(confirmed: bool) -> ManagementResult<Value> {
+    if confirmed {
+        Ok(json!({"ok":true}))
+    } else {
+        Err(ManagementError::invalid_params().data(json!({
+            "format":"phenix.provider.error.v1","code":"RemoteRevocationUnconfirmed",
+        })))
+    }
+}
+
+#[test]
+fn unconfirmed_remote_sign_out_is_an_explicit_warning() {
+    assert_eq!(sign_out_result(true).unwrap()["ok"], true);
+    let response = serde_json::to_value(sign_out_result(false).unwrap_err()).unwrap();
+    assert_eq!(response["data"]["code"], "RemoteRevocationUnconfirmed");
+}
+
 fn denied() -> ManagementError {
     ManagementError::invalid_params().data("account not authorized by launcher")
 }
@@ -709,7 +728,7 @@ impl Management for Host {
                     for model in catalog.models {
                         models.push(json!({
                             "id": model,
-                            "label": model,
+                            "label": catalog.labels.get(&model).unwrap_or(&model),
                             "connection_id": account.connection_id,
                             "protocol_id": protocol,
                             "endpoint_id": account.connection_id,
@@ -935,8 +954,7 @@ impl Management for Host {
         let grant = self.grant(&account)?;
         if let Some(browser) = grant.browser.clone() {
             self.invalidate(&account.profile_id);
-            let remote = browser.sign_out().map_err(|_| unavailable())?;
-            return Ok(json!({"ok":true,"remote_revoked":remote}));
+            return sign_out_result(browser.sign_out().map_err(|_| unavailable())?);
         }
         grant.slot.clear().map_err(|_| unavailable())?;
         self.invalidate(&account.profile_id);

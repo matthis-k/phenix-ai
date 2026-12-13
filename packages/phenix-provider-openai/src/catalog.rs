@@ -2,7 +2,7 @@
 //! inference entitlement, quota, or compatibility with the native Model.
 use super::{Limits, fail};
 use phenix_graph::Failure;
-use phenix_provider::{Authorization, ModelDiscovery, ObservationContext};
+use phenix_provider::{Authorization, ModelDiscovery, ModelListing, ObservationContext};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -84,7 +84,10 @@ pub(super) enum AccountCatalog {
 }
 
 impl AccountCatalog {
-    fn observe(&self, context: ObservationContext<'_>) -> Result<Option<Vec<String>>, Failure> {
+    fn observe(
+        &self,
+        context: ObservationContext<'_>,
+    ) -> Result<Option<Vec<ModelListing>>, Failure> {
         use phenix_provider_sse::{Error, Request, get_json};
         let target = context.authority.target("models")?;
         let headers = target.authorize()?.into_headers();
@@ -103,10 +106,22 @@ impl AccountCatalog {
             Err(Error::Status(401)) => return Ok(None),
             Err(error) => return Err(Failure::external(format!("OpenAI {error}"), error)),
         };
+        self.parse_listings(&body).map(Some)
+    }
+
+    fn parse_listings(&self, body: &[u8]) -> Result<Vec<ModelListing>, Failure> {
         match self {
-            Self::Api => parse(&body).map(Some),
-            Self::Plan => super::chatgpt::siwc_models::parse_chatgpt_models(&body)
-                .map(|entries| Some(entries.into_iter().map(|model| model.slug).collect()))
+            Self::Api => Ok(parse(body)?.into_iter().map(ModelListing::from).collect()),
+            Self::Plan => super::chatgpt::siwc_models::parse_chatgpt_models(body)
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|model| ModelListing {
+                            id: model.slug,
+                            label: Some(model.display_name),
+                        })
+                        .collect()
+                })
                 .map_err(|_| fail("invalid ChatGPT model catalog")),
         }
     }
@@ -128,6 +143,14 @@ impl phenix_provider::CredentialVerifier for AccountCatalog {
 
 impl ModelDiscovery for AccountCatalog {
     fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
+        Ok(self
+            .listings(context)?
+            .into_iter()
+            .map(|model| model.id)
+            .collect())
+    }
+
+    fn listings(&self, context: ObservationContext<'_>) -> Result<Vec<ModelListing>, Failure> {
         self.observe(context)?
             .ok_or_else(|| fail("OpenAI authentication required"))
     }
@@ -144,6 +167,21 @@ mod tests {
         time::Duration,
     };
     use zeroize::Zeroizing;
+
+    #[test]
+    fn chatgpt_names_cannot_replace_model_ids_or_cross_into_api_billing() {
+        let body=br#"{"models":[{"slug":"abc","display_name":"Assistant","visibility":"list"},{"slug":"internal","display_name":"Hidden","visibility":"hide"}]}"#;
+        let entries = AccountCatalog::Plan.parse_listings(body).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "abc");
+        assert_eq!(entries[0].label.as_deref(), Some("Assistant"));
+        assert!(AccountCatalog::Api.parse_listings(body).is_err());
+        assert!(
+            AccountCatalog::Plan
+                .parse_listings(br#"{"data":[{"id":"abc"}]}"#)
+                .is_err()
+        );
+    }
 
     fn fixture_authorization(credential: &dyn SecretSource) -> Result<Authorization, Failure> {
         let key = credential.load().map_err(|error| fail(error.to_string()))?;
