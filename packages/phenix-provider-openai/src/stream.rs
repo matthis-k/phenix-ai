@@ -23,13 +23,14 @@ use zeroize::Zeroizing;
 
 type Item = Result<ModelOutput, Failure>;
 
-pub(crate) fn start(
+pub(super) fn start(
     endpoint: String,
     headers: Vec<Zeroizing<String>>,
     body: Vec<u8>,
     limits: Limits,
     exchange: Arc<Exchange>,
     activation: Option<Cancellation>,
+    protocol: super::Wire,
 ) -> Result<ModelStream, Failure> {
     let (sender, receiver) = sync_channel(8);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -45,7 +46,7 @@ pub(crate) fn start(
                 &endpoint,
                 &headers,
                 &body,
-                limits,
+                (limits, protocol),
                 sender.clone(),
                 worker_cancelled,
                 worker_activation,
@@ -53,7 +54,9 @@ pub(crate) fn start(
             match result {
                 Ok(completed) => {
                     let terminal = match completed.call {
-                        Some(call) => exchange.accept(call, completed.text).map(ModelOutput::Tool),
+                        Some(call) => exchange
+                            .accept_with_reasoning(call, completed.text, completed.reasoning)
+                            .map(ModelOutput::Tool),
                         None => Ok(ModelOutput::Complete),
                     };
                     if sender
@@ -142,6 +145,8 @@ struct Decoder {
     text: String,
     done: bool,
     usage: Option<Usage>,
+    responses: bool,
+    reasoning: Vec<Value>,
 }
 
 impl Decoder {
@@ -154,6 +159,8 @@ impl Decoder {
             text: String::new(),
             done: false,
             usage: None,
+            responses: false,
+            reasoning: vec![],
         }
     }
 
@@ -187,6 +194,9 @@ impl Decoder {
     fn frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
         if self.done {
             return Err(fail("OpenAI data after terminal marker"));
+        }
+        if self.responses {
+            return self.response_frame(data);
         }
         if data == "[DONE]" {
             if !self.stopped {
@@ -269,6 +279,25 @@ impl Decoder {
         Ok(text)
     }
 
+    fn response_frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
+        use super::responses::{Event, event};
+        match event(data, &self.text)? {
+            Event::Ignore => Ok(None),
+            Event::Delta(text) => Ok(Some(text)),
+            Event::Complete {
+                call,
+                reasoning,
+                usage,
+            } => {
+                self.call = call;
+                self.reasoning = reasoning;
+                self.usage = usage;
+                self.done = true;
+                Ok(None)
+            }
+        }
+    }
+
     fn finish(&mut self) -> Result<Completed, Failure> {
         self.parser.finish();
         if !self.utf8_tail.is_empty() || !self.done || self.parser.next_event().is_some() {
@@ -280,12 +309,14 @@ impl Decoder {
                 ..Default::default()
             },
             call: self.call.take(),
+            reasoning: std::mem::take(&mut self.reasoning),
             text: std::mem::take(&mut self.text),
         })
     }
 }
 
 struct Completed {
+    reasoning: Vec<Value>,
     status: ProviderStatus,
     call: Option<WireCall>,
     text: String,
@@ -306,12 +337,13 @@ fn run(
     endpoint: &str,
     authorization: &[Zeroizing<String>],
     body: &[u8],
-    limits: Limits,
+    (limits, protocol): (Limits, super::Wire),
     sender: SyncSender<Item>,
     cancelled: Arc<AtomicBool>,
     activation: Option<Cancellation>,
 ) -> Result<Completed, Failure> {
     let mut decoder = Decoder::new(1024 * 1024);
+    decoder.responses = matches!(protocol, super::Wire::Responses);
     let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
     post(
         Request {
@@ -468,6 +500,7 @@ mod tests {
             },
             Arc::new(Exchange::default()),
             None,
+            crate::Wire::Chat(crate::ChatCompletions::default()),
         )
         .unwrap();
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));

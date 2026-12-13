@@ -17,7 +17,7 @@ pub struct KeyringSecret {
 }
 
 impl KeyringSecret {
-    const MAX_BYTES: usize = 16 * 1024;
+    const MAX_BYTES: usize = 64 * 1024; // Includes signed OAuth credentials.
 
     pub fn new(slot: impl Into<String>) -> Result<Self, SecretError> {
         let slot = slot.into();
@@ -45,6 +45,12 @@ impl KeyringSecret {
 
 impl SecretSource for KeyringSecret {
     fn load(&self) -> Result<Zeroizing<String>, SecretError> {
+        self.lookup()?.ok_or(SecretError::Unavailable)
+    }
+}
+
+impl SecretStore for KeyringSecret {
+    fn lookup(&self) -> Result<Option<Zeroizing<String>>, SecretError> {
         let fail = SecretError::Unavailable;
         let _operation = self.operation.lock().map_err(|_| fail)?;
         let service = SecretService::connect(EncryptionType::Dh).map_err(|_| fail)?;
@@ -55,6 +61,9 @@ impl SecretSource for KeyringSecret {
         let items = collection
             .search_items(self.attributes())
             .map_err(|_| fail)?;
+        if items.is_empty() {
+            return Ok(None);
+        }
         let [item] = items.as_slice() else {
             return Err(fail);
         };
@@ -66,11 +75,9 @@ impl SecretSource for KeyringSecret {
             return Err(SecretError::TooLarge);
         }
         let value = std::str::from_utf8(&bytes).map_err(|_| SecretError::InvalidEncoding)?;
-        Ok(Zeroizing::new(value.to_owned()))
+        Ok(Some(Zeroizing::new(value.to_owned())))
     }
-}
 
-impl SecretStore for KeyringSecret {
     fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError> {
         if secret.len() > Self::MAX_BYTES {
             return Err(SecretError::TooLarge);

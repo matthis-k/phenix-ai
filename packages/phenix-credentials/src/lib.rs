@@ -51,6 +51,11 @@ pub trait SecretSource: Send + Sync {
 /// Host-side credential management. Providers receive only SecretSource,
 /// while frontends and login coordinators may be given write authority.
 pub trait SecretStore: SecretSource {
+    /// Distinguish an empty slot from an unavailable or locked backend.
+    /// Only stores able to prove absence may return None.
+    fn lookup(&self) -> Result<Option<Zeroizing<String>>, SecretError> {
+        self.load().map(Some)
+    }
     fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError>;
     fn clear(&self) -> Result<(), SecretError>;
 }

@@ -1,0 +1,179 @@
+//! ChatGPT supports stateless streaming Responses. Reuse the host-selected
+//! bindings, typed feedback and bounded SSE transport from Chat Completions.
+//! <https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference>
+use super::{
+    fail,
+    tools::{Turn, WireCall},
+};
+use phenix_agent::model::status::Usage;
+use phenix_graph::Failure;
+use phenix_provider::Limits;
+use serde_json::{Value, json};
+
+const NAMESPACE: &str = "phenix";
+
+pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+    let mut input = Vec::new();
+    for message in &turn.messages {
+        let content = &message["content"];
+        match message["role"].as_str() {
+            Some("system") => input.push(json!({"role":"developer","content":content})),
+            Some("tool") => input.push(json!({"type":"function_call_output","call_id":message["tool_call_id"],"output":content})),
+            Some("assistant") => {
+                if content.as_str().is_some_and(|text| !text.is_empty()) {
+                    input.push(json!({"role":"assistant","content":content}));
+                }
+                if let Some(calls) = message["tool_calls"].as_array() {
+                    for call in calls {
+                        let function = &call["function"];
+                        input.push(json!({"type":"function_call","namespace":NAMESPACE,"call_id":call["id"],
+                            "name":function["name"],"arguments":function["arguments"]}));
+                    }
+                }
+            }
+            Some("user") => input.push(message.clone()),
+            None if message["type"]=="reasoning" => input.push(message.clone()),
+            _ => return Err(fail("invalid Responses input")),
+        }
+    }
+    let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
+    let declarations: Vec<_> = turn
+        .exchange
+        .declarations()
+        .into_iter()
+        .map(|mut entry| {
+            let mut function = entry["function"].take();
+            function["type"] = json!("function");
+            function["strict"] = json!(false);
+            function
+        })
+        .collect();
+    if !declarations.is_empty() {
+        body["tools"] = json!([{"type":"namespace","name":NAMESPACE,
+            "description":"Tools selected by the Phenix host","tools":declarations}]);
+        body["parallel_tool_calls"] = json!(false);
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|_| fail("Responses serialization failed"))?;
+    if limits.request_bytes.is_some_and(|max| bytes.len() > max) {
+        return Err(fail("Responses request exceeds byte limit"));
+    }
+    Ok(bytes)
+}
+
+pub(super) enum Event {
+    Ignore,
+    Delta(String),
+    Complete {
+        call: Option<WireCall>,
+        reasoning: Vec<Value>,
+        usage: Option<Usage>,
+    },
+}
+
+/// Stream text immediately. Only the authoritative completed output can
+/// trigger a tool. Partial arguments, failures and unsupported tools cannot.
+pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
+    let invalid = || fail("invalid or unsuccessful Responses stream");
+    let frame: Value = serde_json::from_str(data).map_err(|_| invalid())?;
+    match frame["type"].as_str().ok_or_else(invalid)? {
+        "response.output_text.delta" | "response.refusal.delta" => {
+            return Ok(Event::Delta(
+                frame["delta"].as_str().ok_or_else(invalid)?.into(),
+            ));
+        }
+        "response.completed" => {}
+        "response.failed" | "response.incomplete" | "response.cancelled" | "error" => {
+            return Err(invalid());
+        }
+        kind if kind.starts_with("response.") => return Ok(Event::Ignore),
+        _ => return Err(invalid()),
+    }
+    let response = &frame["response"];
+    if response["status"] != "completed" || !response["error"].is_null() {
+        return Err(invalid());
+    }
+    let mut call = None;
+    let mut reasoning = vec![];
+    let mut final_text = String::new();
+    for item in response["output"].as_array().ok_or_else(invalid)? {
+        match item["type"].as_str() {
+            Some("function_call") if call.is_none() && item["namespace"] == NAMESPACE => {
+                let field = |key: &str| {
+                    item[key]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(invalid)
+                };
+                if item["status"]
+                    .as_str()
+                    .is_some_and(|status| status != "completed")
+                {
+                    return Err(invalid());
+                }
+                call = Some(WireCall {
+                    id: field("call_id")?,
+                    name: field("name")?,
+                    arguments: field("arguments")?,
+                });
+            }
+            Some("reasoning") => {
+                if let Some(content) = item["encrypted_content"].as_str() {
+                    reasoning
+                        .push(json!({"type":"reasoning","summary":[],"encrypted_content":content}));
+                }
+            }
+            Some("message") if item["role"] == "assistant" => {
+                for part in item["content"].as_array().ok_or_else(invalid)? {
+                    let field = match part["type"].as_str() {
+                        Some("output_text") => "text",
+                        Some("refusal") => "refusal",
+                        _ => return Err(invalid()),
+                    };
+                    final_text.push_str(part[field].as_str().ok_or_else(invalid)?);
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if final_text != text || (call.is_none() && text.is_empty()) {
+        return Err(invalid());
+    }
+    let usage = &response["usage"];
+    Ok(Event::Complete {
+        call,
+        reasoning,
+        usage: usage.is_object().then(|| Usage {
+            input_tokens: usage["input_tokens"].as_u64(),
+            output_tokens: usage["output_tokens"].as_u64(),
+            cached_input_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
+            reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_single_completed_selected_namespace_call_can_run() {
+        let call = json!({"type":"function_call","namespace":"phenix","name":"tool_0","call_id":"c","arguments":"{}"});
+        let terminal = |items: Value| {
+            json!({"type":"response.completed","response":{"status":"completed","output":items}})
+                .to_string()
+        };
+        assert!(matches!(
+            event(&terminal(json!([call])), "").unwrap(),
+            Event::Complete { call: Some(_), .. }
+        ));
+        assert!(event(&terminal(json!([call, call])), "").is_err());
+        assert!(event(&terminal(json!([call])), "omitted text").is_err());
+        let mut forged = call;
+        forged["namespace"] = json!("other");
+        assert!(event(&terminal(json!([forged])), "").is_err());
+        for kind in ["response.failed", "response.incomplete", "error"] {
+            assert!(event(&json!({"type":kind}).to_string(), "").is_err());
+        }
+    }
+}
