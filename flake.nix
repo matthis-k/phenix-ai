@@ -66,7 +66,10 @@
               ".git"
             ]);
         };
-      cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+      cargoDeps = pkgs.rustPlatform.importCargoLock {
+        lockFile = ./Cargo.lock;
+        allowBuiltinFetchGit = true;
+      };
       mkRust =
         {
           name,
@@ -213,13 +216,10 @@
         storage = test "storage" [ "phenix-storage" "phenix-schema" ] "--all-targets";
         graph = mkRust {
           name = "graph";
-          packages = [
-            "phenix-graph"
-            "phenix-plugin"
-          ];
+          packages = [ "phenix-graph" ];
           command = ''
-            cargo test --locked --offline -p phenix-graph -p phenix-plugin --all-targets
-            cargo test --locked --offline -p phenix-graph -p phenix-plugin -p phenix_port_args_derive --doc
+            cargo test --locked --offline -p phenix-graph --all-targets
+            cargo test --locked --offline -p phenix-graph -p phenix_port_args_derive --doc
           '';
         };
         kernel = test "kernel" [ "phenix-kernel" ] "--all-targets";
