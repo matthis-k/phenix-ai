@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 name = "phenix-plugin"
 version = "0.1.0"
-source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=da48d570d7b0fb486b8b9e597754707b89261844#da48d570d7b0fb486b8b9e597754707b89261844"
+source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=cb13a97ecc6085603da567c9f9239b717fa082c1#cb13a97ecc6085603da567c9f9239b717fa082c1"
 
 [[package]]
 name = "phenix-schema"
