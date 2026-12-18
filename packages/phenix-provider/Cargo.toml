@@ -7,7 +7,7 @@ edition = "2024"
 phenix-agent = { path = "../phenix-agent" }
 phenix-credentials = { path = "../phenix-credentials" }
 phenix-graph = { path = "../phenix-graphs" }
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "da48d570d7b0fb486b8b9e597754707b89261844" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "cb13a97ecc6085603da567c9f9239b717fa082c1" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
