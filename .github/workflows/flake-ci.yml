@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   flake-checks:
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-checks.yml@e83c6029afc0140a242ae8240dbff6efe5979725
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-checks.yml@32493b9a57c7923dc43fa721259b1b19e87a055a
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "e83c6029afc0140a242ae8240dbff6efe5979725"
+      library_ref: "32493b9a57c7923dc43fa721259b1b19e87a055a"
