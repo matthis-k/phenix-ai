@@ -25,6 +25,25 @@ Run `python3 ci/verify-invalidation.py` to compare real derivation paths after
 isolated source mutations. It never edits the working tree. The test verifies
 documentation independence and graph/storage source isolation.
 
+## Nix store cache
+
+The shared Actions cache groups snapshots by Nix system and CI strategy,
+not lockfile contents. The pinned planner hashes the configured key files
+(an empty list here), strategy and strategy options. The reusable matrix
+workflow appends the commit SHA to the primary key and restores compatible
+prefixes. This preserves a distinct save key for each commit while allowing
+unchanged Nix store paths to be reused across Cargo and flake lock changes.
+Exact derivation/output paths and exact-head acceptance evidence remain
+mandatory; restoring a snapshot is not a successful check.
+
+GitHub's branch-scoped cache visibility still applies: a PR can restore a
+visible base/default-branch snapshot, but cannot publish into that branch's
+cache or read an unrelated sibling PR cache. The current matrix writer has no
+explicit prebuild targets and the shards restore read-only, so the policy
+alone does not establish a warm-cache speedup. Measure restored paths,
+archive transfer and actual build work before claiming an improvement.
+Revise `cache.keyPrefix` deliberately for incompatible store policies.
+
 ## Regenerate the workflow
 
 Read the pinned [CI backend documentation](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/docs/ci-backends.md) and [flake CI README](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/README.md) before changing the workflow.
