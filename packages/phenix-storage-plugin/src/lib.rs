@@ -520,6 +520,12 @@ pub struct StoragePolicy {
     pub xdg_paths: Option<XdgPaths>,
 }
 
+#[cfg(unix)]
+fn effective_uid() -> libc::uid_t {
+    // SAFETY: geteuid takes no arguments and has no caller preconditions.
+    unsafe { libc::geteuid() }
+}
+
 impl StoragePolicy {
     /// Isolated stable SQLite files. Encoding is injective, not a platform hash.
     /// Placement only: all operation allowlists remain empty (default deny).
@@ -533,7 +539,7 @@ impl StoragePolicy {
             if resource.class == StorageClass::Runtime {
                 #[cfg(unix)]
                 {
-                    paths.validate_runtime(unsafe { libc::geteuid() })?;
+                    paths.validate_runtime(effective_uid())?;
                 }
                 #[cfg(not(unix))]
                 return Err(Error::Scoped(scoped::Error::InvalidRuntimeDirectory));
@@ -616,7 +622,7 @@ fn private_xdg_file(
     {
         return Err(Error::UnsafeXdgPath);
     }
-    let uid = unsafe { libc::geteuid() };
+    let uid = effective_uid();
     if create {
         // XDG base directories are host-selected, not part of our private subtree.
         std::fs::DirBuilder::new()
@@ -1022,7 +1028,7 @@ impl PreparedStorage {
                 .iter()
                 .any(|(id, _)| id.class == StorageClass::Runtime)
         {
-            paths.validate_runtime(unsafe { libc::geteuid() })?;
+            paths.validate_runtime(effective_uid())?;
         }
         let mut private_roots = BTreeMap::new();
         if let Some(paths) = &self.xdg_paths {
@@ -1422,6 +1428,9 @@ mod tests {
     #[test]
     fn xdg_creates_private_subtree_database_and_sqlite_journal() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid takes no arguments and has no preconditions. Keep
+        // this expected owner independent of the production helper.
+        let expected_uid = unsafe { libc::geteuid() };
         let root = temporary_path("private");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1452,7 +1461,7 @@ mod tests {
             let metadata = std::fs::symlink_metadata(directory).unwrap();
             assert!(metadata.is_dir());
             assert_eq!(metadata.mode() & 0o7777, 0o700);
-            assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+            assert_eq!(metadata.uid(), expected_uid);
         }
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
         let sql = active.views["sql"]
@@ -1467,7 +1476,7 @@ mod tests {
             let metadata = std::fs::symlink_metadata(journal).unwrap();
             assert!(metadata.is_file());
             assert_eq!(metadata.mode() & 0o7777, 0o600);
-            assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+            assert_eq!(metadata.uid(), expected_uid);
             Ok(())
         })
         .unwrap();
