@@ -193,10 +193,35 @@ fn persistent_session_load_replays_after_process_restart() {
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
     );
     assert_eq!(answer["result"]["stopReason"], "end_turn");
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let mismatched = json!({"sessionId": session, "cwd": other, "mcpServers": []});
+    let assert_refused = |client: &mut Client, params| {
+        let (reply, updates) = client.request(10, "session/load", params);
+        assert!(reply["error"].is_object(), "{reply}");
+        assert!(updates.is_empty(), "{updates:?}");
+    };
+    assert_refused(&mut first, mismatched.clone());
+    assert_refused(
+        &mut first,
+        json!({"sessionId": session, "cwd": "/", "mcpServers": [],
+            "_meta": {"io.github.matthis-k.phenix-ai/modelSelection": {"modelId": "other"}}}),
+    );
     drop(first);
+
+    let mut changed_args = args;
+    changed_args[4] = "advanced";
+    let mut changed = Client::with_args(&changed_args);
+    initialize(&mut changed);
+    assert_refused(
+        &mut changed,
+        json!({"sessionId": session, "cwd": "/", "mcpServers": []}),
+    );
+    drop(changed);
 
     let mut second = Client::with_args(&args);
     initialize(&mut second);
+    assert_refused(&mut second, mismatched);
     let (loaded, notices) = second.request(
         2,
         "session/load",
@@ -227,6 +252,89 @@ fn persistent_session_load_replays_after_process_restart() {
     assert_eq!(next["result"]["stopReason"], "end_turn");
     drop(second);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn acp_adoption_is_explicit_and_never_rebinds_existing_history() {
+    use phenix_agent::conversation::{Conversation, ConversationCodec, TurnRecord};
+    use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let root = std::env::temp_dir().join(format!("phenix-acp-adopt-{}", std::process::id()));
+    let directory = root.join("s-1");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&directory)
+        .unwrap();
+    {
+        let registry = Registry::new();
+        registry
+            .mount_sqlite("conversation", directory.join("conversation.sqlite"))
+            .unwrap();
+        let turns = Address::parse("store://conversation/turns").unwrap();
+        registry
+            .register(&turns, ConversationCodec.schema())
+            .unwrap();
+        let access = registry.session([Grant::new(
+            Scope::Dataset(turns.clone()),
+            [Operation::Read, Operation::Write],
+        )]);
+        Conversation::new(access, turns, None, None)
+            .append(
+                0,
+                &TurnRecord {
+                    prompt: "old prompt".into(),
+                    assistant: "old answer".into(),
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+    }
+    let load = |profile, adopt| {
+        let mut args = vec![
+            "run",
+            "--frontend",
+            "acp",
+            "--profile",
+            profile,
+            "--provider",
+            "fake",
+            "--session-root",
+            root.to_str().unwrap(),
+        ];
+        if adopt {
+            args.push("--adopt-unbound-session");
+        }
+        let mut client = Client::with_args(&args);
+        client.request(1, "initialize", json!({"protocolVersion":1}));
+        client.request(
+            2,
+            "session/load",
+            json!({"sessionId":"s-1", "cwd":root, "mcpServers":[]}),
+        )
+    };
+    for (profile, adopt, allowed) in [
+        ("local", false, false),
+        ("local", true, true),
+        ("local", false, true),
+        ("advanced", true, false),
+    ] {
+        let (reply, updates) = load(profile, adopt);
+        if allowed {
+            assert!(reply["result"].is_object(), "{reply}");
+            assert!(
+                updates
+                    .iter()
+                    .any(|update| update["update"]["content"]["text"] == "old answer")
+            );
+        } else {
+            assert!(reply["error"].is_object(), "{reply}");
+            assert!(updates.is_empty(), "{updates:?}");
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

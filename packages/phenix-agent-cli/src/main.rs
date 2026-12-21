@@ -2,7 +2,7 @@
 use clap::Parser;
 use phenix_agent::{
     AgentEvent,
-    conversation::{Conversation, ConversationCodec},
+    conversation::Conversation,
     frontend::TurnLimits,
     harness::{self, Composition, Environment},
     local::{FILES, READ_TEXT, ReadableFiles, read_text},
@@ -21,12 +21,13 @@ mod management;
 mod options;
 mod providers;
 mod recovery;
+mod sessions;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_json::Codecs;
-use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
+use sessions::{Binding, history, open as open_history};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -35,28 +36,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn history(path: &str) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
-    let (registry, conversation) = open_history(path)?;
-    if path != ":memory:" && binding::read(&registry)?.is_some() {
-        return Err(io::Error::other("managed history requires its managed launcher").into());
+fn fake_model(profile: &str) -> binding::Model {
+    binding::Model {
+        provider_id: "fake".into(),
+        connection_id: String::new(),
+        protocol_id: String::new(),
+        model_id: profile.into(),
     }
-    Ok(conversation)
-}
-
-fn open_history(path: &str) -> Result<(Registry, Conversation), Box<dyn Error + Send + Sync>> {
-    let registry = Registry::new();
-    if path == ":memory:" {
-        registry.mount_memory("conversation")?;
-    } else {
-        registry.mount_sqlite("conversation", std::path::Path::new(path))?;
-    }
-    let address = Address::parse("store://conversation/turns")?;
-    registry.register(&address, ConversationCodec.schema())?;
-    let session = registry.session([Grant::new(
-        Scope::Dataset(address.clone()),
-        [Operation::Read, Operation::Write],
-    )]);
-    Ok((registry, Conversation::new(session, address, None, None)))
 }
 
 fn fixture_tools() -> Environment {
@@ -72,6 +58,7 @@ fn run_acp(
     profile: &str,
     root: Option<&Path>,
     limits: TurnLimits,
+    identity: &options::SessionIdentityArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let advanced = match profile {
         "local" => false,
@@ -79,50 +66,85 @@ fn run_acp(
         _ => return Err(io::Error::other("unknown fake composition profile").into()),
     };
     let _lock = root.map(lock_session_root).transpose()?;
-    phenix_frontend_acp::serve(root.is_some(), move |action, id, _| {
-        let conversation = match root {
-            Some(root) => session_history(root, action, id)?,
-            None => history(":memory:")?,
-        };
-        let additional = if advanced {
-            BTreeMap::from([("reference".into(), fixture_tools())])
-        } else {
-            BTreeMap::new()
-        };
-        let host = harness::compose(
-            |context| {
-                fake::tool_roundtrip(
-                    conversation.context(context.clone()),
-                    if advanced { "reference" } else { "local" },
-                )
-            },
-            fixture_tools(),
-            additional,
-            Composition {
-                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                ..Default::default()
-            },
-        )?;
-        Ok(phenix_frontend_acp::Session::new(
-            host,
-            conversation,
-            limits,
-        ))
-    })
+    let files = LocalFiles::default();
+    phenix_frontend_acp::serve(
+        root.is_some(),
+        |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+        |action, id, workspace| {
+            let conversation = match root {
+                Some(root) => {
+                    let binding = Binding::new(id, workspace.into(), fake_model(profile), &files);
+                    session_history(root, action, id, &binding, identity.adopt_unbound_session)?
+                }
+                None => open_history(":memory:")?.1,
+            };
+            let additional = if advanced {
+                BTreeMap::from([("reference".into(), fixture_tools())])
+            } else {
+                BTreeMap::new()
+            };
+            let host = harness::compose(
+                |context| {
+                    fake::tool_roundtrip(
+                        conversation.context(context.clone()),
+                        if advanced { "reference" } else { "local" },
+                    )
+                },
+                fixture_tools(),
+                additional,
+                Composition {
+                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    ..Default::default()
+                },
+            )?;
+            Ok(phenix_frontend_acp::Session::new(
+                host,
+                conversation,
+                limits,
+            ))
+        },
+    )
 }
 
 /// Launcher-owned file grants. The model only receives alias names and the
 /// read-only capability; neither the model nor ACP may open a path.
+#[derive(Default)]
 struct LocalFiles {
-    files: BTreeMap<String, PathBuf>,
+    files: BTreeMap<String, String>,
+    file_grant: Option<ResourceGrant>,
     workspace: Option<File>,
     writable: bool,
     commands: BTreeMap<String, Vec<String>>,
 }
 
+/// Validate the same opened object that the tool will use. An explicit file
+/// alias may follow a symlink; a workspace root may not.
+fn open_grant(path: &Path, directory: bool) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        if directory {
+            flags |= OFlags::DIRECTORY | OFlags::NOFOLLOW;
+        }
+        File::from(open(path, flags, Mode::empty())?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if directory && !metadata.is_dir() {
+        return Err(io::Error::other("workspace root must be a directory"));
+    }
+    if !directory && !metadata.is_file() {
+        return Err(io::Error::other("file grant must target a regular file"));
+    }
+    Ok(file)
+}
+
 impl LocalFiles {
     fn parse(specs: &[String]) -> io::Result<Self> {
         let mut files = BTreeMap::new();
+        let mut opened = BTreeMap::new();
         let mut workspace = None;
         let mut writable = false;
         let mut commands = BTreeMap::new();
@@ -141,14 +163,7 @@ impl LocalFiles {
                 if !Path::new(path).is_absolute() || workspace.is_some() {
                     return Err(io::Error::other("invalid or duplicate workspace root"));
                 }
-                if !std::fs::symlink_metadata(path)?.is_dir() {
-                    return Err(io::Error::other("workspace root must be a real directory"));
-                }
-                let root = File::open(path)?;
-                if !root.metadata()?.is_dir() {
-                    return Err(io::Error::other("workspace root changed type"));
-                }
-                workspace = Some(root);
+                workspace = Some(open_grant(Path::new(path), true)?);
                 writable = alias == "workspace-write";
                 continue;
             }
@@ -163,7 +178,11 @@ impl LocalFiles {
             {
                 return Err(io::Error::other("invalid or duplicate file grant"));
             }
-            files.insert(alias.to_owned(), PathBuf::from(path));
+            let path = Path::new(path);
+            let file = open_grant(path, false)?;
+            let identity = sessions::file_key(&file, path)?;
+            files.insert(alias.to_owned(), identity);
+            opened.insert(alias.to_owned(), file);
         }
         if !commands.is_empty() && workspace.is_none() {
             return Err(io::Error::other(
@@ -172,6 +191,8 @@ impl LocalFiles {
         }
         Ok(Self {
             files,
+            file_grant: (!opened.is_empty())
+                .then(|| ResourceGrant::new(FILES, ReadableFiles::new(opened, 128 * 1024))),
             workspace,
             writable,
             commands,
@@ -186,26 +207,10 @@ impl LocalFiles {
                 environment = command_environment(environment, root, &self.commands)?;
             }
         }
-        if self.files.is_empty() {
+        let Some(grant) = &self.file_grant else {
             return Ok(environment);
-        }
-        let mut opened = BTreeMap::new();
-        for (alias, path) in &self.files {
-            // The launcher configuration is trusted, but accidental special
-            // files (devices, pipes and sockets) are not useful read grants.
-            if !std::fs::metadata(path)?.is_file() {
-                return Err(io::Error::other("file grant must target a regular file").into());
-            }
-            let file = File::open(path)?;
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other("file grant changed type").into());
-            }
-            opened.insert(alias.clone(), file);
-        }
-        let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(
-            FILES,
-            ReadableFiles::new(opened, 128 * 1024),
-        )])?;
+        };
+        let resources = ValidatedResourceSet::try_new(vec![grant.clone()])?;
         let names = self.files.keys().cloned().collect::<Vec<_>>().join(", ");
         let tool = read_text().description(format!(
             "Read UTF-8 text from a granted alias. Available aliases: {names}"
@@ -374,33 +379,37 @@ fn run_acp_read_fixture(
     files: LocalFiles,
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    phenix_frontend_acp::serve(false, move |_, _, _| {
-        let conversation = history(":memory:")?;
-        let local = files.environment()?;
-        let host = harness::compose(
-            |context| MockModel {
-                tool_by_prompt: files
-                    .files
-                    .keys()
-                    .map(|alias| (alias.clone(), READ_TEXT.into()))
-                    .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
-                    .collect(),
-                available_tools: context.tools["local"].clone(),
-                ..Default::default()
-            },
-            local,
-            BTreeMap::new(),
-            Composition {
-                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                ..Default::default()
-            },
-        )?;
-        Ok(phenix_frontend_acp::Session::new(
-            host,
-            conversation,
-            limits,
-        ))
-    })
+    phenix_frontend_acp::serve(
+        false,
+        |cwd| Ok(files.workspace_key(Some(cwd), None)?),
+        |_, _, _| {
+            let conversation = open_history(":memory:")?.1;
+            let local = files.environment()?;
+            let host = harness::compose(
+                |context| MockModel {
+                    tool_by_prompt: files
+                        .files
+                        .keys()
+                        .map(|alias| (alias.clone(), READ_TEXT.into()))
+                        .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
+                        .collect(),
+                    available_tools: context.tools["local"].clone(),
+                    ..Default::default()
+                },
+                local,
+                BTreeMap::new(),
+                Composition {
+                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    ..Default::default()
+                },
+            )?;
+            Ok(phenix_frontend_acp::Session::new(
+                host,
+                conversation,
+                limits,
+            ))
+        },
+    )
 }
 
 fn authorize_provider(
@@ -483,13 +492,14 @@ fn lock_session_root(_: &Path) -> io::Result<File> {
     Err(io::Error::other("private session storage requires Unix"))
 }
 
-#[cfg(unix)]
 fn session_history(
     root: &Path,
     action: phenix_frontend_acp::SessionAction,
     id: &str,
+    binding: &Binding,
+    adopt: bool,
 ) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
-    history(&session_database(root, action, id)?)
+    history(&session_database(root, action, id)?, binding, adopt)
 }
 
 #[cfg(unix)]
@@ -537,58 +547,41 @@ fn session_database(
     Err(io::Error::other("private session storage requires Unix").into())
 }
 
-#[cfg(not(unix))]
-fn session_history(
-    _: &Path,
-    _: phenix_frontend_acp::SessionAction,
-    _: &str,
-) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
-    Err(io::Error::other("private session storage requires Unix").into())
-}
-
-#[cfg(unix)]
 fn run_acp_chat(
     instance: ProviderInstance,
     root: &Path,
-    protocol: &str,
-    model: &str,
+    model: binding::Model,
     files: LocalFiles,
     limits: TurnLimits,
     provider_limits: Limits,
+    identity: &options::SessionIdentityArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
-    phenix_frontend_acp::serve(true, move |action, id, _| {
-        let conversation = session_history(root, action, id)?;
-        let host = chat_host(
-            &instance,
-            &conversation,
-            protocol,
-            model,
-            ChatTools::basic(&files)?,
-            Composition {
-                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                ..Default::default()
-            },
-            provider_limits,
-        )?;
-        Ok(
-            phenix_frontend_acp::Session::new(host, conversation, limits)
-                .with_unavailability_check(upstream_unavailable),
-        )
-    })
-}
-
-#[cfg(not(unix))]
-fn run_acp_chat(
-    _: ProviderInstance,
-    _: &Path,
-    _: &str,
-    _: &str,
-    _: LocalFiles,
-    _: TurnLimits,
-    _: Limits,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    Err(io::Error::other("private ACP session storage is not supported on this platform").into())
+    phenix_frontend_acp::serve(
+        true,
+        |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+        |action, id, workspace| {
+            let binding = Binding::new(id, workspace.into(), model.clone(), &files);
+            let conversation =
+                session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
+            let host = chat_host(
+                &instance,
+                &conversation,
+                &model.protocol_id,
+                &model.model_id,
+                ChatTools::basic(&files)?,
+                Composition {
+                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    ..Default::default()
+                },
+                provider_limits,
+            )?;
+            Ok(
+                phenix_frontend_acp::Session::new(host, conversation, limits)
+                    .with_unavailability_check(upstream_unavailable),
+            )
+        },
+    )
 }
 
 fn select_provider(
@@ -707,8 +700,20 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     let limits = TurnLimits::from(&args.turn);
     let provider_limits = args.provider_limits.limits()?;
     let grants = args.grants.specs()?;
+    let identity = &args.identity;
+    if (identity.workspace_id.is_some() || identity.adopt_unbound_session)
+        && (args.ephemeral || args.database.as_deref() == Some(":memory:"))
+    {
+        return Err(io::Error::other("session identity options require durable storage").into());
+    }
     let advanced = args.profile == "advanced" && args.provider.is_none();
     if args.profile == "managed" || advanced {
+        if identity.workspace_id.is_some() || identity.adopt_unbound_session {
+            return Err(io::Error::other(
+                "managed ACP requires its own project and account binding",
+            )
+            .into());
+        }
         let project = if advanced {
             if args.session_root.is_none() {
                 return Err(io::Error::other("Advanced requires a private session root").into());
@@ -766,8 +771,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         }
         return phenix_frontend_acp::serve_with_management(
             management.can_resume(),
-            |_, _, _| Err(io::Error::other("no selected model session").into()),
-            Some(&mut management),
+            &mut management,
         );
     }
     if args.credential_store.is_some()
@@ -821,9 +825,11 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
                 &args.profile,
                 args.session_root.as_deref().map(Path::new),
                 limits,
+                identity,
             );
         }
-        let conversation = history(args.database.as_deref().expect("validated database"))?;
+        let conversation =
+            terminal_history(&args, fake_model(&args.profile), &LocalFiles::default())?;
         let advanced = args.profile == "advanced";
         let additional = if advanced {
             BTreeMap::from([("reference".into(), fixture_tools())])
@@ -874,6 +880,12 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     require_protocol(&factory, protocol)?;
     let instance = authorize_provider(&factory, credential)?;
     let files = LocalFiles::parse(&grants)?;
+    let model = binding::Model {
+        provider_id: provider.into(),
+        connection_id: connection.into(),
+        protocol_id: protocol.into(),
+        model_id: model.into(),
+    };
     if !terminal {
         return run_acp_chat(
             instance,
@@ -882,20 +894,20 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
                     .as_deref()
                     .expect("validated session root"),
             ),
-            protocol,
             model,
             files,
             limits,
             provider_limits,
+            identity,
         );
     }
 
-    let conversation = history(args.database.as_deref().expect("validated database"))?;
+    let conversation = terminal_history(&args, model.clone(), &files)?;
     let host = chat_host(
         &instance,
         &conversation,
-        protocol,
-        model,
+        &model.protocol_id,
+        &model.model_id,
         ChatTools::basic(&files)?,
         Composition {
             extensions: vec![conversation.extension()],
@@ -904,6 +916,20 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         provider_limits,
     )?;
     run_terminal(conversation, host, limits)
+}
+
+fn terminal_history(
+    args: &options::RunArgs,
+    model: binding::Model,
+    files: &LocalFiles,
+) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
+    let path = args.database.as_deref().expect("validated database");
+    if path == ":memory:" {
+        return Ok(open_history(path)?.1);
+    }
+    let workspace = files.workspace_key(None, args.identity.workspace_id.as_deref())?;
+    let binding = Binding::new("native", workspace, model, files);
+    history(path, &binding, args.identity.adopt_unbound_session)
 }
 
 fn run_terminal(
@@ -978,7 +1004,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{lock_session_root, session_history};
+    use super::{Binding, LocalFiles, fake_model, lock_session_root, session_history};
     use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
@@ -1007,6 +1033,15 @@ mod tests {
             .unwrap();
         let lock = lock_session_root(&root).unwrap();
         assert!(lock_session_root(&root).is_err());
+        let session_history = |root: &std::path::Path, action, id: &str| {
+            let binding = Binding::new(
+                id,
+                "project:one".into(),
+                fake_model("local"),
+                &LocalFiles::default(),
+            );
+            session_history(root, action, id, &binding, false)
+        };
         assert!(session_history(&root, SessionAction::Load, "s-1").is_err());
         assert!(session_history(&root, SessionAction::Create, "../escape").is_err());
         session_history(&root, SessionAction::Create, "s-1").unwrap();
@@ -1042,6 +1077,18 @@ mod workspace_tests {
         std::fs::write(root.join("source"), "original").unwrap();
         let read = LocalFiles::parse(&[format!("workspace={}", root.display())]).unwrap();
         let write = LocalFiles::parse(&[format!("workspace-write={}", root.display())]).unwrap();
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(LocalFiles::parse(&[format!("workspace={}", link.display())]).is_err());
+        assert_eq!(
+            read.workspace_key(Some(&link), None).unwrap(),
+            read.workspace_key(Some(&root), None).unwrap()
+        );
+        assert!(
+            read.workspace_key(Some(&root.join("source")), None)
+                .is_err()
+        );
+        assert!(LocalFiles::parse(&[format!("note={}/source", link.display())]).is_ok());
         std::fs::rename(&root, &moved).unwrap();
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("source"), "ungranted").unwrap();

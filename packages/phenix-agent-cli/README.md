@@ -43,6 +43,25 @@ or ACP with the built-in profiles. For ACP fixtures use `--ephemeral` or a
 private `--session-root`. There is no positional compatibility grammar.
 Workspace and file grants are independent options; no grants are implicit.
 
+### Restore a preselected session
+
+Use the original workspace, provider, connection, protocol, model, and tool
+grants. A mismatch prevents restore before the frontend can use the history.
+The binding does not contain credential values, command arguments, or Unix
+filesystem paths. Turn limits can change without changing the binding.
+
+On Unix, the default workspace identity uses the directory device and inode.
+Use `--workspace-id ID` when you need to move the workspace to a different
+filesystem. Supply the same ID at creation and restore. With a workspace
+grant, ACP must still name that directory. Otherwise, when you set an ID,
+ACP must name the launcher's working directory. File aliases bind to the
+opened files, so replacing a file can still prevent restore.
+
+To adopt a populated journal without a binding, verify its original
+configuration, then start with `--adopt-unbound-session`. Remove the flag
+after adoption. The flag never overrides a mismatch. Managed ACP uses its
+own project and account binding and rejects both flags.
+
 ### Turn limits
 
 Both frontends accept named host limits on the run command. For example,

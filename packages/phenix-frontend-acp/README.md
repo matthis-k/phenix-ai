@@ -17,8 +17,8 @@ phenix-agent run --frontend acp --profile advanced --provider fake --ephemeral
 These are stdio ACP agents, not interactive terminal commands. This first
 slice supports initialize, session/new, session/prompt and session/cancel.
 The default fixture has in-memory history; persistent fixtures support session/load.
-Physical I/O preemption is not implemented. The fixture ignores working-directory authority rather than
-implicitly granting access. The [Advanced launcher](../phenix-agent-cli/README.md#advanced-acp-on-linux)
+The working directory identifies the workspace. It does not grant filesystem access.
+The [Advanced launcher](../phenix-agent-cli/README.md#advanced-acp-on-linux)
 uses the same ACP frontend for real providers.
 
 A managed Advanced host advertises the project environment, tool names,
@@ -53,10 +53,11 @@ Persistent fixtures accept an optional private session root:
 phenix-agent run --frontend acp --profile local --provider fake --session-root /path/to/private/session-root
 ```
 
-With a private root the server advertises session/load and restores committed
+With a private root the server advertises `session/load` and restores committed
 turns across process restart, including user messages and tool exchanges.
-The root has one exclusive launcher owner (OS-released file lock); the caller
-must use a trusted root and the same profile/provider configuration. Replay
+Use a trusted root. An OS-released lock limits each root to one launcher.
+The launcher checks the [durable session binding](../phenix-agent-cli/README.md#restore-a-preselected-session)
+before replay, even when the session is already open. Replay
 reconstructs text chunks from the durable transcript, not the original packet
 timing. Replay tool IDs are deterministic within replay and have a separate
 namespace from live IDs. Interrupted attempts retain the last durable tool
@@ -96,11 +97,12 @@ The deterministic `run --frontend acp --profile read-fixture --provider fake --e
 exercises real file reads through ACP without using a network provider.
 This slice does not grant arbitrary directory traversal, writes or shell execution.
 
-Interactive ACP runs native activation jobs on one bounded shared worker.
+Each open ACP session owns one prompt slot and one bounded native job worker.
+Other sessions can run prompts while one session waits for a job or approval.
 A cancellation retires the request without waiting for a blocked job to
 return. Stale completions and their resources are disposed on the worker;
 queued cancelled jobs are skipped. A running native callback or remote
-operation is not forcibly stopped, and subsequent work can wait for it.
+operation is not forcibly stopped, and subsequent work in that session can wait for it.
 
 The credential source syntax and management commands are shared with the native launcher; see its README. No secret is accepted through ACP prompt content.
 
