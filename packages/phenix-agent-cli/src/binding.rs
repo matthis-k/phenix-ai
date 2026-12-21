@@ -52,6 +52,9 @@ fn workspace(cwd: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let identity = |path: &Path| -> io::Result<_> {
         let dir = std::fs::metadata(path)?;
+        if !dir.is_dir() {
+            return Err(io::Error::other("workspace must be a directory"));
+        }
         Ok((dir.dev(), dir.ino()))
     };
     let project = identity(Path::new("."))?;

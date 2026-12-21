@@ -81,11 +81,36 @@ pub struct RunArgs {
     #[arg(long)]
     pub ephemeral: bool,
     #[command(flatten)]
+    pub identity: SessionIdentityArgs,
+    #[command(flatten)]
     pub grants: Grants,
     #[command(flatten)]
     pub turn: TurnLimitArgs,
     #[command(flatten)]
     pub provider_limits: ProviderLimitArgs,
+}
+
+#[derive(Args, Default)]
+pub struct SessionIdentityArgs {
+    /// Stable host-selected workspace ID for a preselected durable session.
+    #[arg(long, value_parser = workspace_id)]
+    pub workspace_id: Option<String>,
+    /// Bind an older populated journal after verifying its original configuration.
+    #[arg(long)]
+    pub adopt_unbound_session: bool,
+}
+
+fn workspace_id(value: &str) -> Result<String, &'static str> {
+    if !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
+        Ok(value.into())
+    } else {
+        Err("expected 1 to 128 ASCII letters, digits, dots, hyphens or underscores")
+    }
 }
 
 #[derive(Args)]

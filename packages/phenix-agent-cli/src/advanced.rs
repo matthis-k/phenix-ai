@@ -143,40 +143,52 @@ pub fn extend(
 /// Advanced tools and policy with deterministic model requests.
 pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError> {
     use super::{Composition, MockModel, harness};
-    phenix_frontend_acp::serve(false, move |_, _, _| {
-        let conversation = super::history(":memory:")?;
-        let base = ChatTools::basic(&LocalFiles::parse(&[])?)?;
-        let (tools, gate) = extend(base, &root, &conversation, "offline fixture".into())?;
-        let host = harness::compose(
-            |_| MockModel {
-                environment: PROJECT.into(),
-                environment_by_prompt: BTreeMap::from([("recall".into(), "local".into())]),
-                tool_by_prompt: BTreeMap::from([
-                    ("read".into(), "workspace-read".into()),
-                    ("list".into(), "workspace-list".into()),
-                    ("link".into(), "workspace-read".into()),
-                    ("recall".into(), SEARCH.into()),
-                ]),
-                arguments_by_prompt: BTreeMap::from([
-                    ("read".into(), "sample.txt".to_owned().into()),
-                    ("list".into(), ".".to_owned().into()),
-                    ("link".into(), "link.txt".to_owned().into()),
-                    ("recall".into(), "read".to_owned().into()),
-                ]),
-                ..Default::default()
-            },
-            tools.local,
-            tools.additional,
-            Composition {
-                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                ..Default::default()
-            },
-        )?;
-        Ok(
-            phenix_frontend_acp::Session::new(host, conversation, limits)
-                .with_read_only_approval(gate),
-        )
-    })
+    let workspace = LocalFiles {
+        workspace: Some(root),
+        ..Default::default()
+    };
+    phenix_frontend_acp::serve(
+        false,
+        |cwd| Ok(workspace.workspace_key(Some(cwd), None)?),
+        |_, _, _| {
+            let conversation = super::open_history(":memory:")?.1;
+            let base = ChatTools::basic(&LocalFiles::default())?;
+            let root = workspace
+                .workspace
+                .as_ref()
+                .expect("granted fixture workspace");
+            let (tools, gate) = extend(base, root, &conversation, "offline fixture".into())?;
+            let host = harness::compose(
+                |_| MockModel {
+                    environment: PROJECT.into(),
+                    environment_by_prompt: BTreeMap::from([("recall".into(), "local".into())]),
+                    tool_by_prompt: BTreeMap::from([
+                        ("read".into(), "workspace-read".into()),
+                        ("list".into(), "workspace-list".into()),
+                        ("link".into(), "workspace-read".into()),
+                        ("recall".into(), SEARCH.into()),
+                    ]),
+                    arguments_by_prompt: BTreeMap::from([
+                        ("read".into(), "sample.txt".to_owned().into()),
+                        ("list".into(), ".".to_owned().into()),
+                        ("link".into(), "link.txt".to_owned().into()),
+                        ("recall".into(), "read".to_owned().into()),
+                    ]),
+                    ..Default::default()
+                },
+                tools.local,
+                tools.additional,
+                Composition {
+                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    ..Default::default()
+                },
+            )?;
+            Ok(
+                phenix_frontend_acp::Session::new(host, conversation, limits)
+                    .with_read_only_approval(gate),
+            )
+        },
+    )
 }
 
 #[cfg(test)]
@@ -221,7 +233,7 @@ fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
     use super::{Composition, MockModel, harness};
     use std::collections::BTreeSet;
     let compose = |advanced: bool| {
-        let history = super::history(":memory:").unwrap();
+        let (_, history) = super::open_history(":memory:").unwrap();
         // Nonempty base exercises local grants, extra environments and a preloaded codec.
         let files =
             LocalFiles::parse(&[format!("sample={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))])

@@ -12,7 +12,6 @@ use acp::schema::{
 use acp::{Agent, Client, ConnectionTo, Responder};
 use agent_client_protocol as acp;
 use futures::SinkExt;
-use phenix_agent::frontend::worker::JobWorker;
 use phenix_kernel::CallbackError;
 use std::{
     collections::BTreeMap,
@@ -26,8 +25,19 @@ use std::{
     time::Duration,
 };
 
+mod session;
+use session::SessionDriver;
+
 type Peer = ConnectionTo<Client>;
-type Pending = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
+type Sessions = Arc<Mutex<BTreeMap<String, SessionDriver>>>;
+
+fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
+    Ok(sessions
+        .lock()
+        .map_err(|_| internal("session registry unavailable"))?
+        .get(id)
+        .cloned())
+}
 
 const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
 const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
@@ -39,12 +49,6 @@ enum Command {
     List(ListSessionsRequest, Responder<ListSessionsResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
     Manage(management::Request, Responder<serde_json::Value>),
-    Prompt(
-        PromptRequest,
-        Responder<PromptResponse>,
-        Peer,
-        Arc<AtomicBool>,
-    ),
 }
 
 impl Command {
@@ -55,7 +59,6 @@ impl Command {
             Self::List(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
             Self::Manage(_, reply) => reply.respond_with_error(error),
-            Self::Prompt(_, reply, _, _) => reply.respond_with_error(error),
         }
     }
 }
@@ -144,28 +147,45 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Stable ACP v1; load is advertised only for a restorable session factory.
+/// The workspace resolver validates client paths and supplies the host's
+/// workspace identity, including for loads of already-open sessions.
 /// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
     restorable: bool,
-    make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
+    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
+    make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
 ) -> Result<(), CallbackError> {
-    serve_with_management(restorable, make_session, None)
+    serve_on(restorable, workspace_key, make_session, None, stdio)
 }
 
 /// Only the trusted launcher installs a management grant.
 pub fn serve_with_management(
     restorable: bool,
-    mut make_session: impl FnMut(SessionAction, &str, &Path) -> Result<Session, CallbackError>,
-    mut management: Option<&mut dyn management::Management>,
+    management: &mut dyn management::Management,
 ) -> Result<(), CallbackError> {
-    let mut worker = JobWorker::new()?;
+    serve_on(
+        restorable,
+        |_| Err(io::Error::other("managed host owns workspace resolution").into()),
+        |_, _, _| Err(io::Error::other("managed host owns session composition").into()),
+        Some(management),
+        stdio,
+    )
+}
+
+pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
+    restorable: bool,
+    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
+    mut make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
+    mut management: Option<&mut dyn management::Management>,
+    transport: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
+) -> Result<(), CallbackError> {
+    let sessions: Sessions = Default::default();
+    let mut drivers = Vec::new();
     let (tx, rx) = sync_channel(16);
-    let pending: Pending = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
     let initialize = tx.clone();
     let new = tx.clone();
     let load = tx.clone();
-    let prompt = tx.clone();
     let list = tx.clone();
     let providers = tx.clone();
     let status = tx.clone();
@@ -176,8 +196,8 @@ pub fn serve_with_management(
     let capabilities = tx.clone();
     let import = tx.clone();
     let revoke = tx.clone();
-    let admission = pending.clone();
-    let cancellation = pending.clone();
+    let admission = sessions.clone();
+    let cancellation = sessions.clone();
     let on_close = closed.clone();
     let connection = Agent
         .builder()
@@ -288,34 +308,18 @@ pub fn serve_with_management(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: PromptRequest, reply, peer| {
-                let flag = Arc::new(AtomicBool::new(false));
-                let mut slot = admission
-                    .lock()
-                    .map_err(|_| internal("admission unavailable"))?;
-                if slot.is_some() {
-                    return reply.respond_with_error(invalid("another prompt is active"));
-                }
-                *slot = Some((request.session_id.to_string(), flag.clone()));
-                match prompt.try_send(Command::Prompt(request, reply, peer, flag)) {
-                    Ok(()) => Ok(()),
-                    Err(TrySendError::Full(command) | TrySendError::Disconnected(command)) => {
-                        *slot = None;
-                        command.reject(internal("ACP host unavailable or busy"))
-                    }
+            async move |request: PromptRequest, reply: Responder<PromptResponse>, peer| {
+                match lookup(&admission, &request.session_id.to_string())? {
+                    Some(session) => session.prompt(request, reply, peer),
+                    None => reply.respond_with_error(invalid("unknown session")),
                 }
             },
             acp::on_receive_request!(),
         )
         .on_receive_notification(
             async move |notice: CancelNotification, _peer| {
-                let slot = cancellation
-                    .lock()
-                    .map_err(|_| internal("admission unavailable"))?;
-                if let Some((session, flag)) = slot.as_ref()
-                    && session == &notice.session_id.to_string()
-                {
-                    flag.store(true, Ordering::Release);
+                if let Some(session) = lookup(&cancellation, &notice.session_id.to_string())? {
+                    session.cancel()?;
                 }
                 Ok(())
             },
@@ -327,19 +331,36 @@ pub fn serve_with_management(
         });
     let wire_closed = closed.clone();
     let wire = std::thread::spawn(move || {
-        let result = futures::executor::block_on(connection.connect_to(stdio(wire_closed.clone())))
-            .map_err(|_| io::Error::other("ACP transport failed"));
+        let result =
+            futures::executor::block_on(connection.connect_to(transport(wire_closed.clone())))
+                .map_err(|_| io::Error::other("ACP transport failed"));
         wire_closed.store(true, Ordering::Release);
         result
     });
     let mut initialized = false;
     let mut echo_live_user = false;
-    let mut sessions = BTreeMap::<String, Session>::new();
     let mut next = 0_u64;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
+    let mut install = |id: &str, session, workspace| -> acp::Result<()> {
+        let (driver, handle) = SessionDriver::start(session, workspace, closed.clone())
+            .map_err(|_| internal("session worker unavailable"))?;
+        sessions
+            .lock()
+            .map_err(|_| internal("session registry unavailable"))?
+            .insert(id.into(), driver);
+        drivers.push(handle);
+        Ok(())
+    };
+    let at_capacity = || -> acp::Result<bool> {
+        Ok(sessions
+            .lock()
+            .map_err(|_| internal("session registry unavailable"))?
+            .len()
+            >= 32)
+    };
     while !closed.load(Ordering::Acquire) {
         let command = match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(command) => command,
@@ -402,20 +423,22 @@ pub fn serve_with_management(
                 let _ = reply.respond_with_result(result);
             }
             Command::New(request, reply) => {
-                let result = if !initialized {
-                    Err(invalid("initialize required"))
-                } else if sessions.len() >= 32
-                    || !request.cwd.is_absolute()
-                    || !request.mcp_servers.is_empty()
-                    || !request.additional_directories.is_empty()
-                {
-                    Err(invalid(
-                        "unsupported session configuration or session limit",
-                    ))
-                } else {
+                let result = (|| {
+                    if !initialized {
+                        return Err(invalid("initialize required"));
+                    }
+                    if at_capacity()?
+                        || !request.cwd.is_absolute()
+                        || !request.mcp_servers.is_empty()
+                        || !request.additional_directories.is_empty()
+                    {
+                        return Err(invalid(
+                            "unsupported session configuration or session limit",
+                        ));
+                    }
                     next += 1;
                     let id = format!("s-{}-{stamp}-{next}", std::process::id());
-                    let session = if let Some(host) = management.as_deref_mut() {
+                    let (mut session, workspace) = if let Some(host) = management.as_deref_mut() {
                         let selection = request
                             .meta
                             .as_ref()
@@ -424,18 +447,18 @@ pub fn serve_with_management(
                             .ok_or_else(|| {
                                 invalid("explicit account and model selection required")
                             });
-                        selection
-                            .and_then(|selection| host.create_session(&id, &request.cwd, selection))
+                        (host.create_session(&id, &request.cwd, selection?)?, None)
                     } else {
-                        make_session(SessionAction::Create, &id, &request.cwd)
-                            .map_err(|_| internal("session creation failed"))
+                        let workspace = workspace_key(&request.cwd)
+                            .map_err(|_| invalid("workspace unavailable"))?;
+                        let session = make_session(SessionAction::Create, &id, &workspace)
+                            .map_err(|_| internal("session creation failed"))?;
+                        (session, Some(workspace))
                     };
-                    session.map(|mut session| {
-                        session.echo_live_user = echo_live_user;
-                        sessions.insert(id.clone(), session);
-                        NewSessionResponse::new(id)
-                    })
-                };
+                    session.echo_live_user = echo_live_user;
+                    install(&id, session, workspace)?;
+                    Ok(NewSessionResponse::new(id))
+                })();
                 let _ = reply.respond_with_result(result);
             }
             Command::List(request, reply) => {
@@ -460,7 +483,7 @@ pub fn serve_with_management(
             }
             Command::Load(request, reply, peer) => {
                 let id = request.session_id.to_string();
-                let result = (|| -> acp::Result<LoadSessionResponse> {
+                let result = (|| {
                     if !initialized || !restorable || !valid_id(&id) {
                         return Err(invalid("session load unavailable"));
                     }
@@ -470,31 +493,45 @@ pub fn serve_with_management(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
-                    if !sessions.contains_key(&id) && sessions.len() >= 32 {
+                    if request
+                        .meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.contains_key(MODEL_SELECTION))
+                    {
+                        return Err(invalid("session/load cannot change model selection"));
+                    }
+                    let existing = lookup(&sessions, &id)?;
+                    if existing.is_none() && at_capacity()? {
                         return Err(invalid("session limit"));
                     }
-                    let mut session = if let Some(host) = management.as_deref_mut() {
-                        if request
-                            .meta
-                            .as_ref()
-                            .is_some_and(|meta| meta.contains_key(MODEL_SELECTION))
-                        {
-                            return Err(invalid("session/load cannot change model selection"));
-                        }
-                        host.load_session(&id, &request.cwd)?
-                    } else if let Some(session) = sessions.get(&id) {
-                        session.replay(&id, |update| peer.send_notification(update))?;
-                        return Ok(LoadSessionResponse::new());
+                    let (mut session, workspace) = if let Some(host) = management.as_deref_mut() {
+                        (host.load_session(&id, &request.cwd)?, None)
                     } else {
-                        make_session(SessionAction::Load, &id, &request.cwd)
-                            .map_err(|_| invalid("session unavailable"))?
+                        let workspace = workspace_key(&request.cwd)
+                            .map_err(|_| invalid("workspace unavailable"))?;
+                        if let Some(driver) = existing {
+                            if driver.workspace.as_deref() != Some(&workspace) {
+                                return Err(invalid("session workspace mismatch"));
+                            }
+                            return Ok(Some((driver, None)));
+                        }
+                        let session = make_session(SessionAction::Load, &id, &workspace)
+                            .map_err(|_| invalid("session unavailable for this configuration"))?;
+                        (session, Some(workspace))
                     };
                     session.echo_live_user = echo_live_user;
+                    if let Some(driver) = existing {
+                        return Ok(Some((driver, Some(Box::new(session)))));
+                    }
                     session.replay(&id, |update| peer.send_notification(update))?;
-                    sessions.insert(id, session);
-                    Ok(LoadSessionResponse::new())
+                    install(&id, session, workspace)?;
+                    Ok(None)
                 })();
-                let _ = reply.respond_with_result(result);
+                let _ = match result {
+                    Ok(Some((driver, replacement))) => driver.replay(id, reply, peer, replacement),
+                    Ok(None) => reply.respond_with_result(Ok(LoadSessionResponse::new())),
+                    Err(error) => reply.respond_with_error(error),
+                };
             }
             Command::Manage(request, reply) => {
                 let result = if !initialized {
@@ -506,35 +543,24 @@ pub fn serve_with_management(
                 };
                 let _ = reply.respond_with_result(result);
             }
-            Command::Prompt(request, reply, peer, flag) => {
-                let result = if !initialized {
-                    Err(invalid("initialize required"))
-                } else if let Some(session) = sessions.get_mut(&request.session_id.to_string()) {
-                    let id = request.session_id.to_string();
-                    let cancelled =
-                        || closed.load(Ordering::Acquire) || flag.load(Ordering::Acquire);
-                    session.prompt(
-                        request,
-                        &mut worker,
-                        cancelled,
-                        |call, title| super::approval::ask(&peer, &id, call, title, cancelled),
-                        |update| peer.send_notification(update),
-                    )
-                } else {
-                    Err(invalid("unknown session"))
-                };
-                if let Ok(mut slot) = pending.lock() {
-                    *slot = None;
-                }
-                let _ = reply.respond_with_result(result);
-            }
         }
     }
-    drop(sessions);
+    closed.store(true, Ordering::Release);
+    sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+    let mut driver_panicked = false;
+    for driver in drivers {
+        driver_panicked |= driver.join().is_err();
+    }
     drop(tx);
     drop(rx);
     wire.join()
         .map_err(|_| io::Error::other("ACP transport panicked"))??;
+    if driver_panicked {
+        return Err(io::Error::other("ACP session driver panicked").into());
+    }
     Ok(())
 }
 
