@@ -4,6 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "cb13a97ecc6085603da567c9f9239b717fa082c1" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "317ccd5a59f3dd35db313ce4a69be1f44b3cea25" }
 phenix-storage = { path = "../phenix-storage" }
 libc = "0.2"
