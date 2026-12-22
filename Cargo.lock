@@ -1840,7 +1840,7 @@ dependencies = [
 [[package]]
 name = "phenix-plugin"
 version = "0.1.0"
-source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=cb13a97ecc6085603da567c9f9239b717fa082c1#cb13a97ecc6085603da567c9f9239b717fa082c1"
+source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=317ccd5a59f3dd35db313ce4a69be1f44b3cea25#317ccd5a59f3dd35db313ce4a69be1f44b3cea25"
 
 [[package]]
 name = "phenix-provider"
