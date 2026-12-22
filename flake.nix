@@ -2,7 +2,7 @@
   description = "Phenix graph, storage, plugin, and kernel foundation";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
-  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/88b901b9ee491e973c982b797233c889c9150992";
+  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/e43cbfac0dd1c81644721904b88c78f4b155cca5";
 
   outputs =
     {
@@ -262,6 +262,24 @@
           pkgs.binutils
           pkgs.lld
         ];
+      };
+      # Lifecycle pin check. Report-only until this flake takes nixpkgs from
+      # phenix-pins (rule 4); see phenix-flake-ci docs/lifecycle.md.
+      apps.${system}.pin-policy = {
+        type = "app";
+        program = "${
+          phenix-flake-ci.lib.mkPinPolicyApp {
+            inherit pkgs;
+            owner = "matthis-k";
+            repoPattern = "^phenix";
+            checks = [
+              "branch"
+              "shared"
+            ];
+            mode = "report";
+            sharedInput = "phenix-pins";
+          }
+        }/bin/pin-policy";
       };
       formatter.${system} = pkgs.nixfmt;
     };

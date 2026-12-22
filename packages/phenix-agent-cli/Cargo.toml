@@ -16,7 +16,7 @@ phenix-frontend-acp = { path = "../phenix-frontend-acp" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
 phenix-provider = { path = "../phenix-provider" }
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "317ccd5a59f3dd35db313ce4a69be1f44b3cea25" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
 phenix-provider-openrouter = { path = "../phenix-provider-openrouter" }

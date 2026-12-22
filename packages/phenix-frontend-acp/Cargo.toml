@@ -10,7 +10,7 @@ futures = { version = "0.3", features = ["executor"] }
 phenix-agent = { path = "../phenix-agent" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "317ccd5a59f3dd35db313ce4a69be1f44b3cea25" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
