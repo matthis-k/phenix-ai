@@ -145,7 +145,7 @@ impl Turn {
                     .get(position..next)
                     .ok_or_else(|| fail("invalid historical tool text boundary"))?;
                 // History is data, not a request to restore execution authority.
-                // Native schemas select codecs independently of today's grants.
+                // A tool-scoped codec wins; otherwise its native schema selects one.
                 let selected = exchange.bindings.iter().position(|binding| {
                     binding.environment() == tool.call.environment
                         && binding.descriptor().name == tool.call.name
@@ -160,7 +160,11 @@ impl Turn {
                         .clone()
                 };
                 let arguments = codecs
-                    .get(tool.call.arguments.schema())
+                    .for_tool(
+                        &tool.call.environment,
+                        &tool.call.name,
+                        tool.call.arguments.schema(),
+                    )
                     .ok_or_else(|| fail("missing JSON codec for historical tool arguments"))?
                     .encode(&tool.call.arguments)?;
                 let wire = WireCall {
@@ -168,7 +172,14 @@ impl Turn {
                     name,
                     arguments: json!({"value": arguments}).to_string(),
                 };
-                append_exchange(&mut messages, &wire, text, &tool.outcome, codecs)?;
+                append_exchange(
+                    &mut messages,
+                    &wire,
+                    text,
+                    &tool.call,
+                    &tool.outcome,
+                    codecs,
+                )?;
                 position = next;
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
@@ -195,6 +206,7 @@ impl Turn {
             &mut self.messages,
             &pending.wire,
             &pending.text,
+            &pending.call,
             result.outcome(),
             codecs,
         )
@@ -205,6 +217,7 @@ fn append_exchange(
     messages: &mut Vec<Value>,
     wire: &WireCall,
     text: &str,
+    call: &ToolCall,
     outcome: &ToolOutcome,
     codecs: &Codecs,
 ) -> Result<(), Failure> {
@@ -212,7 +225,7 @@ fn append_exchange(
         .output()
         .map(|output| {
             codecs
-                .get(output.schema())
+                .for_tool(&call.environment, &call.name, output.schema())
                 .ok_or_else(|| fail("missing JSON codec for tool feedback"))?
                 .encode(output)
         })
@@ -430,7 +443,29 @@ mod tests {
 
     #[test]
     fn history_replays_without_restoring_removed_tool_authority() {
-        let (codecs, mut context) = fixture();
+        let (mut codecs, mut context) = fixture();
+        codecs
+            .register_for(
+                "local",
+                "lookup",
+                Codec::new::<String>(
+                    json!({"type": "object"}),
+                    |_| Err(fail("archived mapping is encode-only")),
+                    |query| Ok(json!({"archived_query": query})),
+                ),
+            )
+            .unwrap();
+        codecs
+            .register_for(
+                "local",
+                "lookup",
+                Codec::new::<i64>(
+                    json!({"type": "string"}),
+                    |_| Err(fail("archived mapping is encode-only")),
+                    |count| Ok(json!(format!("archived-{count}"))),
+                ),
+            )
+            .unwrap();
         context.history.push(TurnRecord {
             prompt: "first".into(),
             assistant: "answer".into(),
@@ -450,9 +485,13 @@ mod tests {
         let turn = Turn::new("next", &context, &codecs).unwrap();
         assert!(turn.exchange.declarations().is_empty());
         assert_eq!(turn.messages[2]["tool_call_id"], "history_0_0");
-        let historical_name = turn.messages[1]["tool_calls"][0]["function"]["name"]
-            .as_str()
-            .unwrap();
+        let function = &turn.messages[1]["tool_calls"][0]["function"];
+        let args: Value = serde_json::from_str(function["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args, json!({"value": {"archived_query": "query"}}));
+        let reply: Value =
+            serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["output"], "archived-42");
+        let historical_name = function["name"].as_str().unwrap();
         assert!(
             turn.exchange
                 .accept(
