@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "restart",
+  "description": "A killed process loses no finished turn",
+  "start": {"profile": "local", "durable": true},
+  "steps": [
+    {"do": "prompt", "text": "ab"},
+    {"do": "prompt", "text": "cd"},
+    {"do": "restart"},
+    {"do": "expect", "note": "both turns come back in order", "state": {"replayed.user": "abcd", "replayed.answer": "fake: ababfake: cdcd", "replayed.tools.1.output": "cdcd"}},
+    {"do": "prompt", "text": "ef"},
+    {"do": "expect", "note": "the restored session continues", "state": {"stop": "end_turn", "answer": "fake: efef"}}
+  ]
+}

@@ -144,7 +144,24 @@
           ./GLOSSARY.md
           ./docs
           ./packages
+          ./tools
         ];
+      };
+      # A development tool with its own lockfile. It never ships with Phenix AI.
+      inspector = pkgs.rustPlatform.buildRustPackage {
+        pname = "phenix-ai-inspect";
+        version = "0.1.0";
+        src = ./tools/phenix-ai-inspect;
+        cargoLock.lockFile = ./tools/phenix-ai-inspect/Cargo.lock;
+        nativeCheckInputs = [
+          pkgs.clippy
+          pkgs.rustfmt
+        ];
+        preCheck = ''
+          cargo fmt --check
+          cargo clippy --offline --all-targets -- -D warnings
+        '';
+        meta.mainProgram = "phenix-ai-inspect";
       };
       # Lifecycle pin check. Report-only until this flake takes nixpkgs from
       # phenix-pins (rule 4); see phenix-flake-ci docs/lifecycle.md.
@@ -187,6 +204,14 @@
             printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile advanced --provider fake --database :memory:
           '';
         };
+        phenix-ai-inspect = pkgs.writeShellApplication {
+          name = "phenix-ai-inspect";
+          text = ''
+            exec ${inspector}/bin/phenix-ai-inspect --agent "${
+              self.packages.${system}.phenix-agent
+            }/bin/phenix-agent" "$@"
+          '';
+        };
       };
       checks.${system} = {
         docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -195,6 +220,22 @@
         '';
         kernel-smoke = self.packages.${system}.kernel-smoke;
         agent-cli = self.packages.${system}.phenix-agent;
+        # Scenario files, and one MCP session, against the shipped executable.
+        scenarios =
+          pkgs.runCommand "phenix-ai-scenarios"
+            {
+              nativeBuildInputs = [
+                pkgs.python3
+                self.packages.${system}.phenix-ai-inspect
+              ];
+            }
+            ''
+              mkdir -p "$out"
+              for file in ${./scenarios}/*.json; do
+                phenix-ai-inspect --scenario "$file" | tee -a "$out/results.txt"
+              done
+              python3 ${./tools/phenix-ai-inspect/tests/session.py} phenix-ai-inspect
+            '';
         format =
           pkgs.runCommand "phenix-format"
             {

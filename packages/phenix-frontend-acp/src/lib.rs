@@ -23,6 +23,7 @@ use agent_client_protocol as acp;
 
 mod approval;
 pub use approval::ToolApproval;
+mod inspection;
 mod management;
 #[cfg(test)]
 mod tests;
@@ -149,6 +150,14 @@ impl Session {
     ) -> Self {
         self.unavailable = check;
         self
+    }
+
+    /// The network this session's turns run on. A session keeps its generation.
+    fn graph(&self) -> serde_json::Value {
+        self.host
+            .active()
+            .map(|generation| inspection::graph(generation.compiled()))
+            .unwrap_or_default()
     }
 
     /// Replay committed history without executing a graph or reading a provider.

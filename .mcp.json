@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "phenix-ai-inspect": {
+      "command": "nix",
+      "args": ["run", ".#phenix-ai-inspect", "--", "--scenarios", "scenarios"]
+    }
+  }
+}

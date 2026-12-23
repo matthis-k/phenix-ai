@@ -6,6 +6,7 @@ use agent_client_protocol::{
     schema::v1::{LoadSessionResponse, PromptRequest, PromptResponse},
 };
 use phenix_agent::frontend::worker::JobWorker;
+use serde_json::Value;
 use std::{
     io,
     sync::{
@@ -48,6 +49,7 @@ pub(super) struct SessionDriver {
     pub workspace: Option<String>,
     pending: Pending,
     sender: SyncSender<Work>,
+    graph: Arc<Mutex<Value>>,
 }
 
 impl SessionDriver {
@@ -59,6 +61,8 @@ impl SessionDriver {
         let (sender, receiver) = sync_channel(1);
         let mut worker = JobWorker::new()?;
         let mut session = Box::new(session);
+        let graph = Arc::new(Mutex::new(session.graph()));
+        let current = graph.clone();
         let thread = thread::Builder::new()
             .name("phenix-acp-session".into())
             .spawn(move || {
@@ -97,6 +101,8 @@ impl SessionDriver {
                                 && let Some(replacement) = replacement
                             {
                                 session = replacement;
+                                *current.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    session.graph();
                             }
                             drop(admission);
                             let _ = reply.respond_with_result(result);
@@ -109,9 +115,19 @@ impl SessionDriver {
                 workspace,
                 pending: Default::default(),
                 sender,
+                graph,
             },
             thread,
         ))
+    }
+
+    /// Answered beside the driver thread, so a running turn does not delay it.
+    pub fn graph(&self) -> acp::Result<Value> {
+        Ok(self
+            .graph
+            .lock()
+            .map_err(|_| internal("session graph unavailable"))?
+            .clone())
     }
 
     fn admit(&self) -> acp::Result<Option<Admission>> {

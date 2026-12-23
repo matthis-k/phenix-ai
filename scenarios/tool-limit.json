@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "tool-limit",
+  "description": "A turn stops at its tool call limit before the tool runs",
+  "start": {"profile": "local", "limits": {"max_tool_calls": 0}},
+  "steps": [
+    {"do": "prompt", "text": "ab"},
+    {"do": "expect", "note": "the limit is named and no tool ran", "state": {"stop": null, "tools": [], "error": {"contains": "turn tool call limit exceeded"}}}
+  ]
+}

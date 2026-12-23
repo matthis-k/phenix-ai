@@ -79,6 +79,28 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
     let prompt = |session: &str, text: &str| json!({"sessionId":session,"prompt":[{"type":"text","text":text}]});
     send(Some(4), "session/prompt", prompt(&a, "wait"));
     running.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Inspection is passive: a blocked turn neither delays nor changes it.
+    send(Some(8), "_phenix/sessions/graph", json!({"sessionId": a}));
+    let graph = reply(8)["result"].clone();
+    let paths: Vec<_> = graph["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|process| process["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"acp-sdk-decode"), "{paths:?}");
+    assert_eq!(graph["inputs"][INPUT][0][0], "acp-sdk-decode", "{graph}");
+    for connection in graph["connections"].as_array().unwrap() {
+        for end in ["from", "to"] {
+            assert!(paths.contains(&connection[end][0].as_str().unwrap()));
+        }
+    }
+    send(
+        Some(9),
+        "_phenix/sessions/graph",
+        json!({"sessionId": "s-0"}),
+    );
+    assert!(reply(9)["error"].is_object());
     send(Some(5), "session/prompt", prompt(&a, "duplicate"));
     assert!(reply(5)["error"].is_object());
     send(
