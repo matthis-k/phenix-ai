@@ -25,6 +25,13 @@ Run `python3 ci/verify-invalidation.py` to compare real derivation paths after
 isolated source mutations. It never edits the working tree. The test verifies
 documentation independence and graph/storage source isolation.
 
+## What runs when
+
+The [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md#how-much-ci-runs) sets how much CI each stage runs. Here:
+
+- **PRs** run the source checks and, for the paths they touch, the concurrency and provider acceptance workflows (`fbp-q5-*`, `fbp-provider-sdk`).
+- **Pushes to `dev`** also run the benchmarks for the paths they touch. Promotion to `main` requires every one of these runs to pass. To benchmark a branch before merging, run its workflow manually.
+
 ## Regenerate the workflow
 
 `ci/maintenance.nix` declares the source checks and how CI builds the flake
