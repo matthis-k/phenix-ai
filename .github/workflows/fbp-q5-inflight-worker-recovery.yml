@@ -14,6 +14,21 @@ on:
       - "packages/phenix-graphs/tests/fbp_handoff_history.rs"
       - "packages/phenix-graphs/tests/fbp_inflight_worker_recovery.rs"
       - ".github/workflows/fbp-q5-inflight-worker-recovery.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "packages/phenix-graphs/src/process.rs"
+      - "packages/phenix-graphs/src/process/handoff_model.rs"
+      - "packages/phenix-graphs/src/runtime/execution.rs"
+      - "packages/phenix-graphs/src/runtime/recovery.rs"
+      - "packages/phenix-graphs/src/runtime/scheduling.rs"
+      - "packages/phenix-graphs/src/runtime/wake.rs"
+      - "packages/phenix-graphs/src/connection.rs"
+      - "packages/phenix-graphs/src/failure.rs"
+      - "packages/phenix-graphs/src/value.rs"
+      - "packages/phenix-graphs/tests/fbp_handoff_history.rs"
+      - "packages/phenix-graphs/tests/fbp_inflight_worker_recovery.rs"
+      - ".github/workflows/fbp-q5-inflight-worker-recovery.yml"
   workflow_dispatch:
 
 permissions:

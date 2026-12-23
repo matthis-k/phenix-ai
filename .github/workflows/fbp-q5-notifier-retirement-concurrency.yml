@@ -6,6 +6,13 @@ on:
       - "packages/phenix-graphs/tests/fbp_notifier_retirement_interleavings.rs"
       - "packages/phenix-graphs/tests/fbp_plugin_lock_order.rs"
       - ".github/workflows/fbp-q5-notifier-retirement-concurrency.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "packages/phenix-graphs/src/runtime/wake.rs"
+      - "packages/phenix-graphs/tests/fbp_notifier_retirement_interleavings.rs"
+      - "packages/phenix-graphs/tests/fbp_plugin_lock_order.rs"
+      - ".github/workflows/fbp-q5-notifier-retirement-concurrency.yml"
   workflow_dispatch:
 
 permissions:
