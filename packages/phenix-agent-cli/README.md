@@ -166,6 +166,46 @@ when the plugins load; run `phenix-agent provider list` to check them.
 Durable sessions are bound to the provider ID, so changing it prevents their
 restore.
 
+### Select plugins with Nix
+
+The `phenix-agent` package takes a `plugins` function from the committed
+manifest to the one to build. Use ordinary attribute set operations:
+
+```nix
+phenix-agent.override {
+  plugins =
+    defaults:
+    lib.getAttrs [ "provider.openai" "provider.openrouter" ] defaults
+    // {
+      "provider.example" = {
+        provider = {
+          src = inputs.example-provider;
+          package = "example-provider";
+          entry = "example_provider::definition";
+        };
+      };
+    };
+}
+```
+
+Use `defaults: removeAttrs defaults [ "provider.zai" ]` to drop one plugin, or
+`_: { }` for none. A data entry has the same fields as in `plugins.json` and
+needs no `src`.
+
+`src` is the crate's root, for a package outside this repository. The build:
+
+- replaces its `phenix-*` dependencies with the launcher's own copies, so it must
+  compile against the launcher's revision;
+- takes third-party crates from its `Cargo.lock`, except where the launcher
+  already locks a compatible version. Commit that lock if the plugin adds any;
+- reads only its `[dependencies]` and `[build-dependencies]`. It cannot inherit
+  fields from a Cargo workspace, and Phenix crates in target-specific tables
+  are not replaced.
+
+Outside plugins are trusted native code. Dropping `provider.openai` removes the
+provider but still compiles its package, which holds the Chat Completions
+adapter and ChatGPT sign-in.
+
 ### Default providers
 
 `phenix-agent provider list` lists the loaded provider IDs. Every declaration uses
