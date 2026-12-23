@@ -1,4 +1,10 @@
 {
+  "provider.claude-code": {
+    "provider": {
+      "package": "phenix-provider-claude-code",
+      "entry": "phenix_provider_claude_code::definition"
+    }
+  },
   "provider.openai": {
     "provider": {
       "package": "phenix-provider-openai",

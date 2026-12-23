@@ -206,6 +206,33 @@ protocol work, not new endpoint declarations. ChatGPT subscription auth requires
 its own supported login lifecycle. xAI's current Responses interface is a
 target of the Responses adapter rather than adding a new legacy integration.
 
+### Claude through Claude Code
+
+The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
+response. Claude Code signs in and contacts Anthropic itself. Phenix never sees
+the credential, so the connection counts as anonymous. Install Claude Code, run
+`claude` in a terminal and sign in first. Phenix does not offer that sign-in:
+[Anthropic does not permit it in third-party applications](https://code.claude.com/docs/en/legal-and-compliance).
+
+```sh
+printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --profile local \
+  --provider claude-code --connection local --protocol claude-code --model sonnet \
+  --credential anonymous --database :memory:
+```
+
+For managed or Advanced ACP, grant each model you want to offer, for example
+`--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
+aliases or full names that `claude --model` accepts.
+
+- A signed-in Claude plan pays through its limits. If `ANTHROPIC_API_KEY` is set
+  where Phenix starts, Claude Code bills that key instead.
+- Claude Code runs without its tools, project files, hooks, plugins or MCP
+  servers, and does not store the session. It still tells the model the working
+  directory and platform.
+- Phenix tools, including the Advanced ones, are not available to this provider yet.
+- Phenix sends the conversation as JSON text with `@` escaped. Otherwise, Claude
+  Code would attach any file named as `@path` in a prompt or an earlier answer.
+
 ### Anonymous live smoke test
 
 OVHcloud documents anonymous access and lists Olala-v1.0-mini-7A1B as free.

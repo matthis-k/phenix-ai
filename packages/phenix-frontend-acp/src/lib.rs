@@ -4,6 +4,7 @@ use phenix_agent::{
     conversation::{Conversation, ConversationPoll},
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     harness::Extension,
+    model::ModelProblem,
     prompt_contract,
 };
 use phenix_graph::{
@@ -269,6 +270,12 @@ impl Session {
                 notify(projection.user_message(text))?;
             }
             match turn.poll().map_err(|error| {
+                if let Some(problem) = ModelProblem::from_error(error.as_ref()) {
+                    return acp::Error::internal_error().data(serde_json::json!({
+                        "format": "phenix.basic.error.v1", "code": "ModelFailed",
+                        "message": problem.0,
+                    }));
+                }
                 match TurnLimitExceeded::from_error(error.as_ref()) {
                     Some(limit) => internal(&limit.to_string()),
                     None if (self.unavailable)(error.as_ref()) => acp::Error::internal_error()

@@ -1763,6 +1763,7 @@ dependencies = [
  "phenix-kernel",
  "phenix-plugin",
  "phenix-provider",
+ "phenix-provider-claude-code",
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-provider-openrouter",
@@ -1854,6 +1855,17 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "phenix-provider-claude-code"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-graph",
+ "phenix-provider",
+ "phenix-provider-json",
+ "serde_json",
 ]
 
 [[package]]
