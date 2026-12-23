@@ -7,6 +7,14 @@
   strategyOptions = { };
   checkHints = { };
   prebuildTargets = [ ];
+  # Slow checks that pull requests leave to the full run on dev. Clippy still
+  # compiles every package and test target before a merge.
+  deferredChecks = [
+    "agent-cli" # release build
+    "integration" # providers, credentials and frontends across packages
+    "kernel-smoke" # release build
+    "no-default" # repeats the test suites without default features
+  ];
   cache = {
     keyPrefix = "phenix-checks";
     keyFiles = [
