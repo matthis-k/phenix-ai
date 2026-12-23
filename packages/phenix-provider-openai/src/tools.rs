@@ -43,18 +43,8 @@ impl Exchange {
                     "type": "function",
                     "function": {
                         "name": name(index),
-                        "description": format!(
-                            "{}/{}: {}",
-                            binding.environment(),
-                            binding.descriptor().name,
-                            binding.descriptor().description
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {"value": binding.arguments().json_schema()},
-                            "required": ["value"],
-                            "additionalProperties": false
-                        }
+                        "description": binding.description(),
+                        "parameters": binding.parameters()
                     }
                 })
             })
@@ -84,16 +74,7 @@ impl Exchange {
         debug_assert_eq!(name(index), wire.name);
         let args: Value = serde_json::from_str(&wire.arguments)
             .map_err(|_| fail("invalid OpenAI tool arguments JSON"))?;
-        let value = args
-            .as_object()
-            .filter(|object| object.len() == 1)
-            .and_then(|object| object.get("value"))
-            .ok_or_else(|| fail("missing OpenAI tool argument envelope"))?;
-        let call = ToolCall {
-            name: binding.descriptor().name.clone(),
-            environment: binding.environment().into(),
-            arguments: binding.arguments().decode(value.clone())?,
-        };
+        let call = binding.call(&args)?;
         let mut pending = self
             .pending
             .lock()
@@ -208,15 +189,7 @@ fn append_exchange(
     outcome: &ToolOutcome,
     codecs: &Codecs,
 ) -> Result<(), Failure> {
-    let output = outcome
-        .output()
-        .map(|output| {
-            codecs
-                .get(output.schema())
-                .ok_or_else(|| fail("missing JSON codec for tool feedback"))?
-                .encode(output)
-        })
-        .transpose()?;
+    let content = codecs.outcome(outcome)?.to_string();
     messages.push(json!({
         "role": "assistant",
         "content": text,
@@ -229,7 +202,7 @@ fn append_exchange(
     messages.push(json!({
         "role": "tool",
         "tool_call_id": wire.id,
-        "content": json!({"output": output, "failure": outcome.failure()}).to_string()
+        "content": content
     }));
     Ok(())
 }

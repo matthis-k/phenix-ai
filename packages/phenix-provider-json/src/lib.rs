@@ -2,7 +2,9 @@
 //! A native wire schema is not a JSON Schema; neither is inferred from the other.
 //! No graph authority, plugin selection, or network protocol lives here.
 
-use phenix_agent::{ToolValue, model::context::ToolCatalog, tools::ToolDescriptor};
+use phenix_agent::{
+    ToolCall, ToolOutcome, ToolValue, model::context::ToolCatalog, tools::ToolDescriptor,
+};
 use phenix_graph::{ContractValue, Failure, Schema};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -116,6 +118,19 @@ impl Codecs {
         }
         Ok(bindings)
     }
+
+    /// The JSON form of a tool outcome that models receive.
+    pub fn outcome(&self, outcome: &ToolOutcome) -> Result<Value, Failure> {
+        let output = outcome
+            .output()
+            .map(|output| {
+                self.get(output.schema())
+                    .ok_or_else(|| fail("missing JSON codec for tool output"))?
+                    .encode(output)
+            })
+            .transpose()?;
+        Ok(json!({"output": output, "failure": outcome.failure()}))
+    }
 }
 
 /// A selected tool's JSON-facing metadata and conversions, not an execution
@@ -143,6 +158,40 @@ impl Binding {
 
     pub fn result(&self) -> &Codec {
         &self.result
+    }
+
+    /// Model-visible text that keeps equal names in two environments apart.
+    pub fn description(&self) -> String {
+        let ToolDescriptor {
+            name, description, ..
+        } = &self.descriptor;
+        format!("{}/{name}: {description}", self.environment)
+    }
+
+    /// Providers require an object, while a native argument may be any JSON
+    /// value. The object has exactly one field, `value`.
+    pub fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"value": self.arguments.json_schema()},
+            "required": ["value"],
+            "additionalProperties": false
+        })
+    }
+
+    /// Decode arguments that follow [`Self::parameters`]. This requests the
+    /// tool; it does not run it.
+    pub fn call(&self, arguments: &Value) -> Result<ToolCall, Failure> {
+        let value = arguments
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.get("value"))
+            .ok_or_else(|| fail("tool arguments must be an object with only `value`"))?;
+        Ok(ToolCall {
+            name: self.descriptor.name.clone(),
+            environment: self.environment.clone(),
+            arguments: self.arguments.decode(value.clone())?,
+        })
     }
 }
 

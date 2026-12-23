@@ -5,12 +5,22 @@ use phenix_graph::Failure;
 use phenix_provider_json::Codecs;
 use serde_json::{Value, json};
 
-pub(crate) const SYSTEM: &str = "You are the assistant in a Phenix conversation. \
+const FORMAT: &str = "You are the assistant in a Phenix conversation. \
 The input is a JSON array of messages, oldest first. Follow entries with the role \
 \"system\". Entries with the role \"tool\" record earlier tool use. Answer the last \
 entry directly, in plain Markdown, without mentioning this format. The JSON escape \
-\\u0040 stands for an at sign. You have no tools in this conversation; if a request \
+\\u0040 stands for an at sign.";
+const WITHOUT_TOOLS: &str = "You have no tools in this conversation; if a request \
 needs file contents that are not included, ask for them.";
+const WITH_TOOLS: &str = "Phenix runs your tools, and the user may decline a call. Each \
+result is a JSON object with \"output\" and \"failure\". Do not repeat a declined call.";
+
+pub(crate) fn system(tools: bool) -> String {
+    format!(
+        "{FORMAT} {}",
+        if tools { WITH_TOOLS } else { WITHOUT_TOOLS }
+    )
+}
 
 /// Claude Code acts on its input before the model sees it: a leading `/` runs a
 /// command, and `@path` attaches that file, even with every tool turned off.
@@ -54,19 +64,15 @@ pub(crate) fn render(
 }
 
 fn tool(exchange: &ToolExchange, codecs: &Codecs) -> Result<Value, Failure> {
-    let encode = |value: &phenix_agent::ToolValue| {
-        codecs
-            .get(value.schema())
-            .ok_or_else(|| fail("missing JSON codec for historical tool"))?
-            .encode(value)
-    };
-    Ok(json!({
-        "name": exchange.call.name,
-        "environment": exchange.call.environment,
-        "arguments": encode(&exchange.call.arguments)?,
-        "output": exchange.outcome.output().map(encode).transpose()?,
-        "failure": exchange.outcome.failure(),
-    }))
+    let arguments = &exchange.call.arguments;
+    let mut entry = codecs.outcome(&exchange.outcome)?;
+    entry["name"] = json!(exchange.call.name);
+    entry["environment"] = json!(exchange.call.environment);
+    entry["arguments"] = codecs
+        .get(arguments.schema())
+        .ok_or_else(|| fail("missing JSON codec for historical tool"))?
+        .encode(arguments)?;
+    Ok(entry)
 }
 
 #[cfg(test)]

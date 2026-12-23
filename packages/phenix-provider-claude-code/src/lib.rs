@@ -1,14 +1,16 @@
 //! Claude through the user's own installed, unmodified Claude Code.
 //!
-//! Each model response runs `claude -p` once. Claude Code signs in, stores its
+//! Each turn runs `claude -p` once. Claude Code signs in, stores its
 //! credentials and contacts Anthropic itself; this crate never reads, stores or
 //! forwards them. Sign in with `claude` in a terminal first. Anthropic does not
 //! permit third-party applications to offer that sign-in themselves:
 //! <https://code.claude.com/docs/en/legal-and-compliance>
 //!
-//! Phenix keeps the conversation. Claude Code gets no tools, no project
-//! settings and no session storage, so every run receives the whole history as
-//! text. Selected Phenix tools are not offered to the model yet.
+//! Phenix keeps the conversation. Claude Code gets no project settings and no
+//! session storage, so every run receives the whole history as text. Its own
+//! tools are off. It sees the selected Phenix tools through a private loopback
+//! MCP server, which only forwards each call to the ordinary agent loop. The
+//! process waits there while Phenix asks for approval and runs the tool.
 use phenix_agent::{
     ModelInput,
     model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
@@ -19,10 +21,17 @@ use phenix_provider::{
     ProtocolDefinition, ProviderDefinition,
 };
 use phenix_provider_json::Codecs;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 mod prompt;
+mod session;
 mod stream;
+mod tools;
+
+use session::Session;
 
 pub const PROVIDER: &str = "claude-code";
 pub const CONNECTION: &str = "local";
@@ -89,15 +98,28 @@ impl ModelProtocol for ClaudeCode {
                 executable: executable.clone(),
                 codecs: codecs.clone(),
                 limits,
+                paused: Paused::default(),
             },
         ))
     }
+}
+
+/// Where a response leaves its process when the model requests a tool.
+/// Dropping the backend during that wait stops the process.
+type Paused = Arc<Mutex<Option<Session>>>;
+
+fn pause(paused: &Paused, session: Option<Session>) -> Option<Session> {
+    std::mem::replace(
+        &mut *paused.lock().unwrap_or_else(PoisonError::into_inner),
+        session,
+    )
 }
 
 struct Backend {
     executable: PathBuf,
     codecs: Codecs,
     limits: Limits,
+    paused: Paused,
 }
 
 impl ModelBackend for Backend {
@@ -108,24 +130,26 @@ impl ModelBackend for Backend {
         context: &ModelContext,
         cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, Failure> {
-        let ModelInput::Prompt(text) = input else {
-            return Err(fail("Claude Code was offered no tools"));
+        let paused = pause(&self.paused, None);
+        let session = match input {
+            ModelInput::Prompt(text) => {
+                drop(paused);
+                Session::start(
+                    &self.executable,
+                    &profile.model,
+                    prompt::render(&text, context, &self.codecs)?,
+                    self.codecs.bind(&context.tools)?,
+                    self.limits,
+                )?
+            }
+            ModelInput::ToolResult(result) => {
+                let mut session =
+                    paused.ok_or_else(|| fail("tool feedback without a Claude Code turn"))?;
+                session.feedback(&result, &self.codecs)?;
+                session
+            }
         };
-        let prompt = prompt::render(&text, context, &self.codecs)?;
-        if self
-            .limits
-            .request_bytes
-            .is_some_and(|max| prompt.len() > max)
-        {
-            return Err(fail("Claude Code request exceeds byte limit"));
-        }
-        stream::start(
-            &self.executable,
-            &profile.model,
-            prompt,
-            self.limits,
-            cancellation,
-        )
+        Ok(Box::new(session.respond(self.paused.clone(), cancellation)))
     }
 }
 
