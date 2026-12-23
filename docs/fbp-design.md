@@ -80,6 +80,8 @@ Start with executable mocks. Exercise real contribution selection, nested extens
 
 Keep provider selection, credentials, and durable application state outside Graph.
 
+- Select launcher plugins from a declarative manifest at build time. Default plugins are ordinary entries that can be removed. Adding a provider for an existing protocol must not require Rust changes.
+
 - Record a durable tool attempt before dispatch and its checked outcome before model continuation. Preserve incomplete attempts after failure, cancellation, or process exit. An absent outcome remains unknown. Require explicit recovery review before another turn can follow a dispatched tool in an incomplete attempt. Review does not retry tools or fence outstanding native effects.
 
 - Use maintained upstream Rust crates for standard protocol implementations and provider API clients wherever they satisfy the required contract. Keep dependencies in the adapter/application layer; Phenix owns authority, lifecycle, and translation into its native contracts. A handwritten standard protocol requires a documented gap in suitable crates. Verify explicit credentials and endpoints, bounded work, cancellation, error handling, and tool correlation before replacing an adapter. Remove superseded implementations; do not add compatibility fallbacks.

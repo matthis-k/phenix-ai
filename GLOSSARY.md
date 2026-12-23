@@ -84,6 +84,10 @@ _Avoid_: Claim, request, provenance
 A named value provided by a plugin revision for host consumption.
 _Avoid_: Registration, plugin instance
 
+**Plugin manifest**:
+The declarative list of plugins compiled into a launcher.
+_Avoid_: Plugin inventory (the plugins loaded at runtime), Cargo manifest
+
 **Offer**:
 A contribution's declaration of a component available for a contract.
 
