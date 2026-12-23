@@ -1,6 +1,7 @@
 name: "FBP H4 Live Request Sparse Paired Benchmark"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/examples/fbp_scoped_sparse_benchmark.rs"
       - "packages/phenix-graphs/src/runtime/mod.rs"

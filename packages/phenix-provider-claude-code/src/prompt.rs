@@ -64,14 +64,14 @@ pub(crate) fn render(
 }
 
 fn tool(exchange: &ToolExchange, codecs: &Codecs) -> Result<Value, Failure> {
-    let arguments = &exchange.call.arguments;
-    let mut entry = codecs.outcome(&exchange.outcome)?;
-    entry["name"] = json!(exchange.call.name);
-    entry["environment"] = json!(exchange.call.environment);
+    let call = &exchange.call;
+    let mut entry = codecs.outcome(call, &exchange.outcome)?;
+    entry["name"] = json!(call.name);
+    entry["environment"] = json!(call.environment);
     entry["arguments"] = codecs
-        .get(arguments.schema())
+        .for_tool(&call.environment, &call.name, call.arguments.schema())
         .ok_or_else(|| fail("missing JSON codec for historical tool"))?
-        .encode(arguments)?;
+        .encode(&call.arguments)?;
     Ok(entry)
 }
 

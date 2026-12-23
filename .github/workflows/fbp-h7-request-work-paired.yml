@@ -1,6 +1,7 @@
 name: "FBP H7 Request Work Paired Benchmark"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/src/runtime/request.rs"
       - "packages/phenix-graphs/examples/fbp_request_work_benchmark.rs"

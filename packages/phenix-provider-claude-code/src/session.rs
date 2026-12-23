@@ -175,7 +175,7 @@ impl Session {
             return Err(fail("Claude Code tool feedback mismatch"));
         }
         let outcome = result.outcome();
-        let text = codecs.outcome(outcome)?.to_string();
+        let text = codecs.outcome(&call, outcome)?.to_string();
         self.count_request(text.len())?;
         let content = vec![ContentBlock::text(text)];
         // If Claude Code gave up on the call, its output says why.

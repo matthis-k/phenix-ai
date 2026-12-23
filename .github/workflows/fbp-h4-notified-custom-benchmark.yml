@@ -1,6 +1,7 @@
 name: "FBP H4 Notified Custom Readiness Benchmark"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/src/runtime/wake.rs"
       - "packages/phenix-graphs/src/runtime/readiness.rs"
