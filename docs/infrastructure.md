@@ -27,13 +27,17 @@ documentation independence and graph/storage source isolation.
 
 ## Regenerate the workflow
 
-Read the pinned [CI backend documentation](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/docs/ci-backends.md) and [flake CI README](https://github.com/matthis-k/phenix-flake-ci/blob/e83c6029afc0140a242ae8240dbff6efe5979725/README.md) before changing the workflow.
+`ci/maintenance.nix` declares the source checks and how CI builds the flake
+checks; see [CI for a Phenix repository](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/ci.md).
+CI builds every flake check on the remote builders. After changing the
+declaration or the phenix-flake-ci pin, regenerate the workflow:
 
-`lib.flakeCiWorkflow` uses the documented `mkFlakeCiWorkflow` API with the
-locked input's `rev` for both reusable-workflow references. After changing
-the policy or pin, regenerate `.github/workflows/flake-ci.yml` from
-`nix eval --raw .#lib.flakeCiWorkflow`. The workflow synchronization check
-guards against drift. No remote builders or credentials are configured.
+```sh
+nix eval --raw .#packages.x86_64-linux.phenix-maintenance.phenixMaintenance.ci.github.workflow \
+  > .github/workflows/ci.yml
+```
+
+The `workflow-sync` source check fails when the two differ.
 
 ## Run checks locally
 
