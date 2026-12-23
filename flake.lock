@@ -18,17 +18,17 @@
     },
     "phenix-flake-ci": {
       "locked": {
-        "lastModified": 1798016770,
-        "narHash": "sha256-9rbgJIsb/TTYwPycNjpkrvN/8Q+oGz6XE8ggwtidtIQ=",
+        "lastModified": 1798023624,
+        "narHash": "sha256-+WYvY+eNj+AM9987Y/MPPCmnh+6+MiMzFfTZQOaBNsI=",
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "0788cf815bd4eee281a520ff1015d90e81fa494c",
+        "rev": "b8108541c4831f04db8a99f5fd52c31f17880cf5",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "0788cf815bd4eee281a520ff1015d90e81fa494c",
+        "rev": "b8108541c4831f04db8a99f5fd52c31f17880cf5",
         "type": "github"
       }
     },

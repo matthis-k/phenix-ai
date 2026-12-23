@@ -2,7 +2,7 @@
   description = "Phenix graph, storage, plugin, and kernel foundation";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
-  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/0788cf815bd4eee281a520ff1015d90e81fa494c";
+  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/b8108541c4831f04db8a99f5fd52c31f17880cf5";
 
   outputs =
     {
