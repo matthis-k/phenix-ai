@@ -299,7 +299,7 @@ mod tests {
     use crate::stream::{NO_TOOLS, SIGNED_OUT};
     use phenix_agent::{ToolInvocation, ToolOutcome, model::ModelProblem, tools::ToolDescriptor};
     use phenix_graph::ContractValue;
-    use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::{collections::BTreeMap, fs, path::PathBuf};
 
     /// A stand-in for `claude` that runs the given shell script.
     struct Fake(PathBuf);
@@ -310,8 +310,16 @@ mod tests {
                 .join(format!("phenix-claude-code-{}-{name}", std::process::id()));
             fs::create_dir_all(&directory).unwrap();
             let path = directory.join("claude");
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            // A separate process writes the file. If this one did, a process that
+            // another test starts meanwhile could briefly inherit the open file,
+            // and Linux refuses to run a file that is open for writing.
+            let written = Command::new("sh")
+                .args(["-c", r#"printf '%s\n' "$1" > "$0" && chmod 700 "$0""#])
+                .arg(&path)
+                .arg(format!("#!/bin/sh\n{script}"))
+                .status()
+                .unwrap();
+            assert!(written.success());
             Self(directory)
         }
 
