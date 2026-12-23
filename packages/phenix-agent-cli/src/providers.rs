@@ -171,7 +171,8 @@ mod tests {
         assert_eq!(ids.len(), plugins().snapshots().count());
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         for id in ids {
-            let selected = select(&id, "api").unwrap();
+            let connection = if id == "claude-code" { "local" } else { "api" };
+            let selected = select(&id, connection).unwrap();
             assert_eq!(selected.plugin_id(), format!("provider.{id}"));
         }
         assert!(select("missing", "api").is_none());

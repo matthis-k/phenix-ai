@@ -76,6 +76,36 @@ pub enum ModelOutput {
     Complete,
 }
 
+/// A model failure that the user can fix, worded for them. Frontends may show
+/// it; all other failure text stays private. Static text cannot carry provider
+/// response bodies or credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelProblem(pub &'static str);
+
+impl ModelProblem {
+    /// Recover the problem across driver and graph failure boundaries only.
+    pub fn from_error<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
+        while error.is::<crate::frontend::TurnFailure>() || error.is::<GraphFailure>() {
+            error = error.source()?;
+        }
+        error.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for ModelProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ModelProblem {}
+
+impl From<ModelProblem> for GraphFailure {
+    fn from(problem: ModelProblem) -> Self {
+        GraphFailure::external(problem.0, problem)
+    }
+}
+
 pub type ModelStream = Box<dyn Iterator<Item = Result<ModelOutput, GraphFailure>> + Send>;
 
 /// Provider-specific state lives in the backend, not in the graph library.
