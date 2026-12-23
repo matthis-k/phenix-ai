@@ -33,11 +33,19 @@ the outside crate in `verification/agent-plugin`, in the debug profile. That
 crate locks one package the workspace lacks; keep it that way so the check
 covers lock merging. See [the override's usage](../packages/phenix-agent-cli/README.md#select-plugins-with-nix).
 
+## What runs when
+
+The [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md#how-much-ci-runs) sets how much CI each stage runs. Here:
+
+- **PRs** run the source checks, every flake check except the `deferredChecks` in `ci/flake-check-config.nix` and, for the paths they touch, the concurrency and provider acceptance workflows (`fbp-q5-*`, `fbp-provider-sdk`).
+- **Pushes to `dev`** run every flake check on the remote builders, and the benchmarks for the paths they touch. Promotion to `main` requires every one of these runs to pass.
+- **Before merging a risky change**, run the CI workflow or a benchmark manually on the branch. Manual runs are always full.
+
 ## Regenerate the workflow
 
 `ci/maintenance.nix` declares the source checks and how CI builds the flake
 checks; see [CI for a Phenix repository](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/ci.md).
-CI builds every flake check on the remote builders. After changing the
+After changing the
 declaration or the phenix-flake-ci pin, regenerate the workflow:
 
 ```sh

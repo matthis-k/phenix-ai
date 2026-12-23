@@ -7,6 +7,14 @@ on:
       - "packages/phenix-graphs/src/runtime/**"
       - "verification/fbp-wake-loom/**"
       - ".github/workflows/fbp-q5-loom-actual-wake.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "packages/phenix-graphs/src/runtime/wake.rs"
+      - "packages/phenix-graphs/src/runtime/mod.rs"
+      - "packages/phenix-graphs/src/runtime/**"
+      - "verification/fbp-wake-loom/**"
+      - ".github/workflows/fbp-q5-loom-actual-wake.yml"
   workflow_dispatch:
 
 permissions:
