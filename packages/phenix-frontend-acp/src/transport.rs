@@ -1,5 +1,5 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
-use super::{Session, internal, invalid, management};
+use super::{Session, inspection, internal, invalid, management};
 use acp::schema::{
     ProtocolVersion,
     v1::{
@@ -198,6 +198,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
     let revoke = tx.clone();
     let admission = sessions.clone();
     let cancellation = sessions.clone();
+    let inspected = sessions.clone();
     let on_close = closed.clone();
     let connection = Agent
         .builder()
@@ -313,6 +314,16 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     Some(session) => session.prompt(request, reply, peer),
                     None => reply.respond_with_error(invalid("unknown session")),
                 }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: inspection::SessionGraph, reply, _peer| match lookup(
+                &inspected,
+                &request.session_id,
+            )? {
+                Some(session) => reply.respond(session.graph()?),
+                None => reply.respond_with_error(invalid("unknown session")),
             },
             acp::on_receive_request!(),
         )

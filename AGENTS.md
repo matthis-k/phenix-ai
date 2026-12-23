@@ -15,6 +15,11 @@ This repository owns the AI runtime, graph semantics and first-party composition
 
 - Prefer maintained upstream Rust crates for standard protocols throughout the project (including HTTP, SSE, JSON-RPC, ACP, OAuth, SSH, and provider API SDKs). Keep protocol dependencies at their adapters; preserve Phenix-owned contracts, authority, cancellation, and lifecycle. Before introducing a handwritten protocol implementation, document why suitable crates cannot satisfy the required behavior. Test the replacement against the existing contracts and remove the superseded implementation rather than retaining a fallback.
 
+## Operate and test the running harness
+
+- The `phenix-ai-inspect` MCP server (`.mcp.json`) starts a disposable Phenix AI with the offline provider, prompts it and shows its graph and events. Use it to reproduce a report and to check your change. Phenix AI is the subject there, not your assistant.
+- Keep what you found as a [scenario file](tools/phenix-ai-inspect/README.md). CI replays every file in `scenarios/`.
+
 ## Documentation
 
 - Put API contracts, invariants, examples, and local rationale in the owning Rust code. Prefer doctests and regression tests for examples and guarantees.

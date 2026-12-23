@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "tool-roundtrip",
+  "description": "A turn dispatches its tool through the graph and answers with the result",
+  "start": {"profile": "advanced"},
+  "steps": [
+    {"do": "prompt", "text": "ab"},
+    {"do": "expect", "note": "the tool result reaches the model", "state": {"stop": "end_turn", "answer": "fake: abab", "tools": [{"title": "repeat (reference)", "status": "completed", "output": "abab"}]}},
+    {"do": "expect", "note": "a tool outside the basic harness needs no permission here", "state": {"permissions": []}},
+    {"do": "expect", "note": "ACP enters through its own contribution", "state": {"graph.processes": {"contains": "acp-sdk-decode"}}},
+    {"do": "prompt", "text": "cd"},
+    {"do": "expect", "note": "the session takes another turn", "state": {"turns": 2, "answer": "fake: cdcd"}}
+  ]
+}
