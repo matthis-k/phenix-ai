@@ -38,7 +38,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 ## Composition and authority
 
 - The host selects plugin revisions and issues exact grants, origins, and priorities. Contributions declare patches, dependencies, offers, and imports. Shape equality establishes neither a contract claim nor authority.
-- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no writes or resources.
+- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no writes or resources. Reject the build if an explicitly enabled contribution would be left out of the composition.
 - The host may place a single offered component definition at a chosen path. Imports, write grants, resources and origin checks use that path. Prepared patches and contributions offering multiple units keep their declared paths.
 - Compose from a frozen base. Require one consistent selection. Reject missing dependencies, ambiguous conflicts, invalid grants, and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
 - Treat private replacement and additive extension as separate permissions. Require author opt-in and exact grants at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations. Grant neither descendant nor incident-edge authority implicitly.

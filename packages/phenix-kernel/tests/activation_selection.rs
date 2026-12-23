@@ -3,7 +3,7 @@ use phenix_graph::{
     ComponentDef,
     compose::{Edit, Footprint, NetworkPatch},
 };
-use phenix_kernel::{BuildOptions, ConfigurationError, Contribution, Kernel, Key};
+use phenix_kernel::{BuildOptions, ConfigurationError, Contribution, Kernel, Key, ResolutionError};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{
     Arc,
@@ -107,5 +107,60 @@ fn an_inactive_import_does_not_resolve_or_run_its_callback() {
     Kernel::build_with_options("empty", [snapshot.clone()], options).unwrap();
     assert!(
         Kernel::build_with_options("default-all", [snapshot], BuildOptions::default()).is_err()
+    );
+}
+
+/// Independent plugins that both provide the component `shared`.
+fn competing(priority: i64, explicit: bool) -> Result<Kernel, ResolutionError> {
+    struct Shared;
+    impl PluginInstance for Shared {
+        fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
+            Contribution::new(
+                "main",
+                NetworkPatch::new([Edit::add("shared", ComponentDef::map(|n: i64| n))]),
+            )
+            .register(into)
+        }
+    }
+    let keys = ["a", "b"].map(|owner| Key::new(owner, "main"));
+    let mut options = BuildOptions {
+        enabled_contributions: explicit.then(|| keys.clone().into()),
+        ..Default::default()
+    };
+    for key in &keys {
+        options
+            .composition
+            .entry(key.clone())
+            .or_default()
+            .grants
+            .insert(Footprint::Component("shared".into()));
+    }
+    options.composition.get_mut(&keys[1]).unwrap().priority = priority;
+    let snapshots = ["a", "b"].map(|owner| support::snapshot(owner, Shared));
+    Kernel::build_with_options("competing", snapshots, options)
+}
+
+#[test]
+fn explicit_selection_rejects_a_defeated_contribution() {
+    assert!(competing(1, false).is_ok());
+    let error = competing(1, true).err().unwrap();
+    assert!(
+        matches!(&error, ResolutionError::Defeated(keys) if *keys == [Key::new("a", "main")]),
+        "{error}"
+    );
+}
+
+#[test]
+fn conflicts_name_both_contributions() {
+    let error = competing(0, true).err().unwrap();
+    assert!(
+        matches!(
+            &error,
+            ResolutionError::Conflict { first, second, footprint }
+                if *first == Key::new("a", "main")
+                    && *second == Key::new("b", "main")
+                    && **footprint == Footprint::Component("shared".into())
+        ),
+        "{error}"
     );
 }
