@@ -13,6 +13,20 @@ on:
       - "flake.nix"
       - "flake.lock"
       - ".github/workflows/fbp-q5-session-ownership.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "packages/phenix-kernel/src/exclusive.rs"
+      - "packages/phenix-kernel/src/lib.rs"
+      - "packages/phenix-kernel/src/producer_ownership.rs"
+      - "packages/phenix-kernel/src/host.rs"
+      - "packages/phenix-kernel/tests/native_sessions.rs"
+      - "packages/phenix-kernel/tests/generation_retirement.rs"
+      - "packages/phenix-kernel/tests/wake_host.rs"
+      - "verification/fbp-session-loom/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/fbp-q5-session-ownership.yml"
   workflow_dispatch:
 
 permissions:

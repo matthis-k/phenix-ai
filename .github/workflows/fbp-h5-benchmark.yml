@@ -1,6 +1,7 @@
 name: "FBP H5 Request Index Paired Benchmark"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/examples/fbp_request_benchmark.rs"
       - "packages/phenix-graphs/src/connection.rs"

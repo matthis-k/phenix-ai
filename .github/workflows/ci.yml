@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - "dev"
-      - "main"
   workflow_dispatch:
 
 permissions:
@@ -87,17 +86,17 @@ jobs:
 
 
   build:
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !(github.event_name == 'pull_request' && github.base_ref != 'main') && (github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) }}
     name: "Build"
     permissions:
       contents: read
       id-token: write
       actions: write
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-nix-builders.yml@b8108541c4831f04db8a99f5fd52c31f17880cf5
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-nix-builders.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "b8108541c4831f04db8a99f5fd52c31f17880cf5"
-      worker_count: 4
+      library_ref: "879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5"
+      worker_count: 2
       slots_per_worker: 2
       cache_max_store_size_linux: "4G"
     secrets:
@@ -105,15 +104,28 @@ jobs:
       TS_AUDIENCE: ${{ format('api.tailscale.com/{0}', secrets.TS_OAUTH_CLIENT_ID || vars.TS_OAUTH_CLIENT_ID) }}
 
   build-untrusted:
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !(github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !(github.event_name == 'pull_request' && github.base_ref != 'main') && !(github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) }}
     name: "Build (untrusted)"
     permissions:
       contents: read
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@b8108541c4831f04db8a99f5fd52c31f17880cf5
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "b8108541c4831f04db8a99f5fd52c31f17880cf5"
+      library_ref: "879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5"
       cache_max_store_size_linux: "4G"
+
+  build-quick:
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && github.base_ref != 'main' }}
+    name: "Build (quick)"
+    permissions:
+      contents: read
+      actions: write
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-local-dag.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
+    with:
+      config: "ci/flake-check-config.nix"
+      library_ref: "879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5"
+      cache_max_store_size_linux: "4G"
+      tier: "quick"
 
   checks:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
@@ -123,6 +135,7 @@ jobs:
       - pin-policy
       - build
       - build-untrusted
+      - build-quick
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required jobs passed
@@ -130,8 +143,15 @@ jobs:
           set -euo pipefail
           [[ '${{ needs.source.result }}' == success ]]
           [[ '${{ needs.pin-policy.result }}' == success ]]
-          if [[ '${{ (github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) && 'trusted' || 'untrusted' }}' == trusted ]]; then
-            [[ '${{ needs.build.result }}' == success && '${{ needs.build-untrusted.result }}' == skipped ]]
+          if [[ '${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'quick' || 'full' }}' == quick ]]; then
+            [[ '${{ needs.build-quick.result }}' == success ]]
+            [[ '${{ needs.build.result }}' == skipped ]]
+            [[ '${{ needs.build-untrusted.result }}' == skipped ]]
           else
-            [[ '${{ needs.build-untrusted.result }}' == success && '${{ needs.build.result }}' == skipped ]]
+            [[ '${{ needs.build-quick.result }}' == skipped ]]
+            if [[ '${{ (github.repository == 'matthis-k/phenix-ai' && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'matthis-k/phenix-ai'))) && 'trusted' || 'untrusted' }}' == trusted ]]; then
+              [[ '${{ needs.build.result }}' == success && '${{ needs.build-untrusted.result }}' == skipped ]]
+            else
+              [[ '${{ needs.build-untrusted.result }}' == success && '${{ needs.build.result }}' == skipped ]]
+            fi
           fi

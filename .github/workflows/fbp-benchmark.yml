@@ -1,6 +1,7 @@
 name: "FBP Native Runtime Benchmark"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/examples/fbp_benchmark.rs"
       - "packages/phenix-graphs/src/runtime/mod.rs"
