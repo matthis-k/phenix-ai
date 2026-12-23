@@ -99,8 +99,8 @@ No fallback, automatic login or OAuth provider flow is implied.
 
 ### Provider authoring
 
-Provider declarations live in `src/providers.rs`. A compatible provider is
-composed from a trusted endpoint, an explicit request authentication method and
+To add or remove a provider, edit [`plugins.json`](plugins.json) and rebuild.
+See [Plugin manifest](#plugin-manifest). A provider is composed from a trusted endpoint, an explicit request authentication method and
 a protocol adapter. The shared `phenix-provider` crate validates connection and
 protocol selection and delegates model construction to the existing native
 `Model` contribution. Discovery is independently replaceable. Provider login
@@ -122,36 +122,104 @@ Local account metadata is not a remotely verified account identity and is not
 emitted by the CLI catalog command. Routing and account pools are outside the
 provider abstraction.
 
-### Built-in provider declarations
+### Plugin manifest
+
+`plugins.json` selects the plugins compiled into the launcher. It is an object
+keyed by plugin name; each value is keyed by contribution kind. `provider` is
+the only kind so far. No entry is required, and an empty object is valid.
+
+An endpoint that speaks an existing protocol is data:
+
+```json
+{
+  "provider.example": {
+    "provider": {
+      "id": "example",
+      "endpoint": "https://api.example.com/v1",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": { "route": "chat/completions", "catalog": "models" }
+      }
+    }
+  }
+}
+```
+
+- `auth` is `"bearer"`, `"anonymous"` or `{ "header": "x-api-key" }`.
+- Omit `catalog` if the provider has no model catalog in the OpenAI format.
+- Set `parallel_tool_calls_parameter` to `false` if the endpoint rejects that field.
+- The connection ID is always `api`.
+
+Anything else is Rust. Name a `fn() -> Result<ProviderDefinition, Failure>` and
+the Cargo package that owns it, and add the package to this crate's dependencies:
+
+```json
+{
+  "provider.example": {
+    "provider": { "package": "example-provider", "entry": "example_provider::definition" }
+  }
+}
+```
+
+Unknown keys fail the build. Invalid endpoints and duplicate provider IDs fail
+when the plugins load; run `phenix-agent provider list` to check them.
+Durable sessions are bound to the provider ID, so changing it prevents their
+restore.
+
+### Select plugins with Nix
+
+The `phenix-agent` package takes a `plugins` function from the committed
+manifest to the one to build. Use ordinary attribute set operations:
+
+```nix
+phenix-agent.override {
+  plugins =
+    defaults:
+    lib.getAttrs [ "provider.openai" "provider.openrouter" ] defaults
+    // {
+      "provider.example" = {
+        provider = {
+          src = inputs.example-provider;
+          package = "example-provider";
+          entry = "example_provider::definition";
+        };
+      };
+    };
+}
+```
+
+Use `defaults: removeAttrs defaults [ "provider.zai" ]` to drop one plugin, or
+`_: { }` for none. A data entry has the same fields as in `plugins.json` and
+needs no `src`.
+
+`src` is the crate's root, for a package outside this repository. The build:
+
+- replaces its `phenix-*` dependencies with the launcher's own copies, so it must
+  compile against the launcher's revision;
+- takes third-party crates from its `Cargo.lock`, except where the launcher
+  already locks a compatible version. Commit that lock if the plugin adds any;
+- reads only its `[dependencies]` and `[build-dependencies]`. It cannot inherit
+  fields from a Cargo workspace, and Phenix crates in target-specific tables
+  are not replaced.
+
+Outside plugins are trusted native code. Dropping `provider.openai` removes the
+provider but still compiles its package, which holds the Chat Completions
+adapter and ChatGPT sign-in.
+
+### Default providers
 
 `phenix-agent provider list` lists the loaded provider IDs. Every declaration uses
 the same explicit host selection, account/instance lifecycle, credential source
 and native model contribution. The terminal and ACP launchers use the same
-inventory; adding a standard bearer-auth compatible endpoint does not require
-editing either frontend, the graph, or credential management.
+inventory.
 
 The API connections use Chat Completions. The managed ChatGPT connection uses Responses. Live interoperability remains unverified.
 In particular, reasoning continuation, parallel tool calls, provider-specific
 request parameters, usage reporting and native protocol support require separate
 acceptance. A catalog lists observations, not executable offers.
 
-| Provider ID | API base | Catalog route declared |
-| --- | --- | --- |
-| openai | `https://api.openai.com/v1` | yes |
-| openrouter | `https://openrouter.ai/api/v1` | yes |
-| opencode-zen | `https://opencode.ai/inference` | yes |
-| opencode-go | `https://opencode.ai/inference/go` | yes |
-| deepseek | `https://api.deepseek.com` | yes |
-| groq | `https://api.groq.com/openai/v1` | yes |
-| gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | yes |
-| mistral | `https://api.mistral.ai/openai/v1` (public preview) | no |
-| together | `https://api.together.ai/v1` | no |
-| cerebras | `https://api.cerebras.ai/v1` | no |
-| zai | `https://api.z.ai/api/paas/v4` | no |
-| ovhcloud-anonymous | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | no |
-
-The last five use explicit model IDs until their discovery format and route
-are validated. Gemini's compatibility endpoint is beta and does not replace
+Providers without a `catalog` use explicit model IDs until their discovery format
+and route are validated. Mistral's endpoint is a public preview. Gemini's compatibility endpoint is beta and does not replace
 a native GenerateContent adapter. References for the additional endpoints:
 
 - https://api-docs.deepseek.com/api/create-chat-completion/

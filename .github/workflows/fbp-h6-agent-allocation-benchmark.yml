@@ -1,6 +1,7 @@
 name: "FBP H6 Agent Allocation Events"
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "packages/phenix-graphs/examples/fbp_agent_allocation_benchmark.rs"
       - "packages/phenix-graphs/examples/fbp_agent_mixed_benchmark.rs"

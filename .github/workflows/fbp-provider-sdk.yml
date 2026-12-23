@@ -5,6 +5,12 @@ on:
       - "verification/provider-sdk/**"
       - ".github/workflows/fbp-provider-sdk.yml"
       - "packages/phenix-provider-json/**"
+  push:
+    branches: [dev]
+    paths:
+      - "verification/provider-sdk/**"
+      - ".github/workflows/fbp-provider-sdk.yml"
+      - "packages/phenix-provider-json/**"
   workflow_dispatch:
 
 permissions:

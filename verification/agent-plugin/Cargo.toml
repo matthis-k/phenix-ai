@@ -1,0 +1,17 @@
+[package]
+name = "phenix-agent-plugin-verification"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# An outside provider plugin, linked by the `agent-plugins` flake check. It
+# names Phenix crates by Git as a separate repository would; the build
+# redirects them to the launcher's own copies.
+[workspace]
+
+[dependencies]
+phenix-graph = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
+phenix-provider = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
+phenix-provider-openai = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
+# Absent from the workspace lock, so only this crate's own lock supplies it.
+humantime = "2"

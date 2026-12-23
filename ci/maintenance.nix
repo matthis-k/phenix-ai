@@ -34,9 +34,16 @@ let
         "main"
       ];
       libraryRef = phenix-flake-ci.rev;
+      # main only receives commits whose full run on dev passed.
+      promoteMain = true;
       build = {
         config = "ci/flake-check-config.nix";
         backend = "remote";
+        # Pull requests skip the deferredChecks and need no builders.
+        pullRequests = "quick";
+        # Nobody waits on the dev run, and every builder takes one of the
+        # account's concurrent jobs away from the other repositories.
+        remote.workers = 2;
       };
     };
 

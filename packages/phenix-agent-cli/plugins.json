@@ -1,0 +1,140 @@
+{
+  "provider.openai": {
+    "provider": {
+      "package": "phenix-provider-openai",
+      "entry": "phenix_provider_openai::definition"
+    }
+  },
+  "provider.openrouter": {
+    "provider": {
+      "package": "phenix-provider-openrouter",
+      "entry": "phenix_provider_openrouter::definition"
+    }
+  },
+  "provider.opencode-zen": {
+    "provider": {
+      "id": "opencode-zen",
+      "endpoint": "https://opencode.ai/inference",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "openai/v1/chat/completions",
+          "catalog": "v1/models"
+        }
+      }
+    }
+  },
+  "provider.opencode-go": {
+    "provider": {
+      "id": "opencode-go",
+      "endpoint": "https://opencode.ai/inference/go",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "openai/v1/chat/completions",
+          "catalog": "v1/models"
+        }
+      }
+    }
+  },
+  "provider.deepseek": {
+    "provider": {
+      "id": "deepseek",
+      "endpoint": "https://api.deepseek.com",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions",
+          "catalog": "models"
+        }
+      }
+    }
+  },
+  "provider.groq": {
+    "provider": {
+      "id": "groq",
+      "endpoint": "https://api.groq.com/openai/v1",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions",
+          "catalog": "models"
+        }
+      }
+    }
+  },
+  "provider.gemini": {
+    "provider": {
+      "id": "gemini",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions",
+          "catalog": "models"
+        }
+      }
+    }
+  },
+  "provider.mistral": {
+    "provider": {
+      "id": "mistral",
+      "endpoint": "https://api.mistral.ai/openai/v1",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions"
+        }
+      }
+    }
+  },
+  "provider.together": {
+    "provider": {
+      "id": "together",
+      "endpoint": "https://api.together.ai/v1",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions"
+        }
+      }
+    }
+  },
+  "provider.cerebras": {
+    "provider": {
+      "id": "cerebras",
+      "endpoint": "https://api.cerebras.ai/v1",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions"
+        }
+      }
+    }
+  },
+  "provider.zai": {
+    "provider": {
+      "id": "zai",
+      "endpoint": "https://api.z.ai/api/paas/v4",
+      "auth": "bearer",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions"
+        }
+      }
+    }
+  },
+  "provider.ovhcloud-anonymous": {
+    "provider": {
+      "id": "ovhcloud-anonymous",
+      "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+      "auth": "anonymous",
+      "protocol": {
+        "chat-completions": {
+          "route": "chat/completions",
+          "parallel_tool_calls_parameter": false
+        }
+      }
+    }
+  }
+}
