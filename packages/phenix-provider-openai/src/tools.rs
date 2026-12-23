@@ -145,7 +145,7 @@ impl Turn {
                     .get(position..next)
                     .ok_or_else(|| fail("invalid historical tool text boundary"))?;
                 // History is data, not a request to restore execution authority.
-                // Native schemas select codecs independently of today's grants.
+                // A tool-scoped codec wins; otherwise its native schema selects one.
                 let selected = exchange.bindings.iter().position(|binding| {
                     binding.environment() == tool.call.environment
                         && binding.descriptor().name == tool.call.name
