@@ -2,7 +2,7 @@
   description = "Phenix graph, storage, plugin, and kernel foundation";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
-  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/e43cbfac0dd1c81644721904b88c78f4b155cca5";
+  inputs.phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/0788cf815bd4eee281a520ff1015d90e81fa494c";
 
   outputs =
     {
@@ -146,15 +146,24 @@
           ./packages
         ];
       };
-      checkConfig = import ./ci/flake-check-config.nix;
+      # Lifecycle pin check. Report-only until this flake takes nixpkgs from
+      # phenix-pins (rule 4); see phenix-flake-ci docs/lifecycle.md.
+      maintenance = import ./ci/maintenance.nix {
+        inherit pkgs system phenix-flake-ci;
+        pinPolicy = {
+          owner = "matthis-k";
+          repoPattern = "^phenix";
+          checks = [
+            "branch"
+            "shared"
+          ];
+          mode = "report";
+          sharedInput = "phenix-pins";
+        };
+      };
     in
     {
-      lib.flakeCiWorkflow = phenix-flake-ci.lib.mkFlakeCiWorkflow {
-        ci = checkConfig.ci;
-        configPath = "ci/flake-check-config.nix";
-        libraryRef = phenix-flake-ci.rev;
-      };
-      packages.${system} = {
+      packages.${system} = maintenance.packages.${system} // {
         kernel-smoke = mkRust {
           name = "kernel-smoke";
           packages = [ "phenix-kernel" ];
@@ -182,10 +191,6 @@
       checks.${system} = {
         docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           python3 ${./ci/check-doc-links.py} ${docSource}
-          touch $out
-        '';
-        workflow = pkgs.runCommand "phenix-workflow-sync" { } ''
-          diff -u ${pkgs.writeText "flake-ci.yml" self.lib.flakeCiWorkflow} ${./.github/workflows/flake-ci.yml}
           touch $out
         '';
         kernel-smoke = self.packages.${system}.kernel-smoke;
@@ -263,24 +268,7 @@
           pkgs.lld
         ];
       };
-      # Lifecycle pin check. Report-only until this flake takes nixpkgs from
-      # phenix-pins (rule 4); see phenix-flake-ci docs/lifecycle.md.
-      apps.${system}.pin-policy = {
-        type = "app";
-        program = "${
-          phenix-flake-ci.lib.mkPinPolicyApp {
-            inherit pkgs;
-            owner = "matthis-k";
-            repoPattern = "^phenix";
-            checks = [
-              "branch"
-              "shared"
-            ];
-            mode = "report";
-            sharedInput = "phenix-pins";
-          }
-        }/bin/pin-policy";
-      };
+      apps.${system} = maintenance.apps.${system};
       formatter.${system} = pkgs.nixfmt;
     };
 }

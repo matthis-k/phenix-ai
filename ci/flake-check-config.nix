@@ -1,8 +1,8 @@
+# Read by the CI build layer: which system's checks to build, and the cache key.
 {
   schemaVersion = 1;
   system = "x86_64-linux";
   shardCount = 3;
-  ci.backend = "matrix";
   strategy = "generic";
   strategyOptions = { };
   checkHints = { };
