@@ -20,7 +20,7 @@ use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Session};
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
-pub use journal::{ConversationCodec, Recovery, ToolAttempt, TurnAttempt};
+pub use journal::{ConversationCodec, ConversationHistory, Recovery, ToolAttempt, TurnAttempt};
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The native outcome preserves success, failure and optional partial output.
@@ -238,12 +238,12 @@ impl Conversation {
         let history = self.clone();
         ContextSource::new(move || {
             let mut context = base.clone();
-            context.history = history
-                .load()
+            let records = history
+                .read_history()
                 .map_err(|error| Failure::external("history load failed", error))?;
-            context.recovery = history
-                .recoveries()
-                .map_err(|error| Failure::external("recovery load failed", error))?
+            context.history = records.turns;
+            context.recovery = records
+                .recoveries
                 .into_iter()
                 .filter(|record| {
                     record.attempt.review.is_some() && !record.attempt.tools.is_empty()
