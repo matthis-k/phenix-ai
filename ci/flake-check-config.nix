@@ -9,9 +9,8 @@
   prebuildTargets = [ ];
   cache = {
     keyPrefix = "phenix-checks";
-    keyFiles = [
-      "flake.lock"
-      "Cargo.lock"
-    ];
+    # Store snapshots may be reused across lock changes; exact Nix paths
+    # still determine which outputs satisfy the current check inventory.
+    keyFiles = [ ];
   };
 }
