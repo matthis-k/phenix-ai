@@ -21,11 +21,12 @@ use std::{
     num::NonZeroUsize,
 };
 
-const MODEL: &str = "harness-model";
+/// Owner of the single model provided by the composition helpers.
+pub const DEFAULT_MODEL_PLUGIN: &str = "harness-model";
 const ROUTES: &str = "harness-environments";
 
 mod environment;
-pub use environment::Environment;
+pub use environment::{Environment, ToolContributions};
 
 /// Explicit host selection of an independent plugin and its trusted policy.
 /// The policy callback receives selected model metadata, not a runtime handle.
@@ -69,7 +70,8 @@ impl PluginInstance for HostPlugin {
     }
 }
 
-type ModelFactory<'a> = Box<dyn FnOnce(&ModelContext) -> Result<HostPlugin, CallbackError> + 'a>;
+type ModelFactory<'a> =
+    Box<dyn FnOnce(&ModelContext, &ToolContributions) -> Result<HostPlugin, CallbackError> + 'a>;
 
 /// Host-configured candidates, each with an ordinary plugin identity.
 /// Factories receive the same selected model-visible context.
@@ -93,14 +95,24 @@ impl<'a> Models<'a> {
 
     /// Fallible host configuration does not require panicking in a factory.
     pub fn try_with_provider<M: PluginInstance + 'static>(
-        mut self,
+        self,
         owner: impl Into<String>,
         factory: impl FnOnce(&ModelContext) -> Result<M, CallbackError> + 'a,
     ) -> Self {
+        self.try_with_tool_contributions(owner, |context, _| factory(context))
+    }
+
+    /// The host may bind typed adapter contributions from the selected tool
+    /// revisions. Only the resulting adapter configuration reaches the model.
+    pub fn try_with_tool_contributions<M: PluginInstance + 'static>(
+        mut self,
+        owner: impl Into<String>,
+        factory: impl FnOnce(&ModelContext, &ToolContributions) -> Result<M, CallbackError> + 'a,
+    ) -> Self {
         self.candidates.push((
             owner.into(),
-            Box::new(move |context| {
-                factory(context).map(|instance| HostPlugin(Box::new(instance)))
+            Box::new(move |context, tools| {
+                factory(context, tools).map(|instance| HostPlugin(Box::new(instance)))
             }),
         ));
         self
@@ -130,7 +142,7 @@ pub fn try_compose<M: PluginInstance + 'static>(
     composition: Composition,
 ) -> Result<KernelHost, CallbackError> {
     compose_selected(
-        Models::new().try_with_provider(MODEL, make_model),
+        Models::new().try_with_provider(DEFAULT_MODEL_PLUGIN, make_model),
         ModelSelection::default(),
         local,
         additional,
@@ -181,8 +193,15 @@ pub fn compose_selected(
     let mut stages = vec![host.plugins().prepare_load(&contracts, ())?];
     let mut context = ModelContext::default();
     let mut tool_placements = BTreeMap::new();
+    let mut tool_contributions = ToolContributions::default();
     for (environment, configured) in environments {
-        let selected = configured.stage(&environment, host.plugins(), &mut stages, &mut options)?;
+        let selected = configured.stage(
+            &environment,
+            host.plugins(),
+            &mut stages,
+            &mut options,
+            &mut tool_contributions,
+        )?;
         for tool in selected.values() {
             let (producer, footprint) = tool.required_component();
             enabled.insert(producer.clone());
@@ -237,7 +256,9 @@ pub fn compose_selected(
     let model_stages = model_factories
         .into_iter()
         .map(|(key, factory)| -> Result<_, CallbackError> {
-            Ok(host.plugins().prepare_load(&key, factory(&context)?)?)
+            Ok(host
+                .plugins()
+                .prepare_load(&key, factory(&context, &tool_contributions)?)?)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let snapshots = host.plugins().candidate_snapshots(&model_stages)?;
