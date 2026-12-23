@@ -5,6 +5,7 @@ use crate::{
     binding::{self, Access, Binding, Model},
     chat_host, credentials, open_history, providers, session_database,
 };
+use credentials::AccountStore;
 use phenix_agent::{frontend::TurnLimits, harness::Composition};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
@@ -68,8 +69,8 @@ pub struct Host {
     instances: BTreeMap<String, ProviderInstance>,
 }
 
-// Save the random enrollment ID and key together in the same encrypted
-// keyring item. Only the ID goes in the journal. A new enrollment, even
+// Save the random enrollment ID and key together in the same
+// credential slot. Only the ID goes in the journal. A new enrollment, even
 // of the same bytes, must never authorize an earlier conversation.
 fn save_enrollment(slot: &dyn SecretStore, key: Zeroizing<String>) -> Result<(), SecretError> {
     slot.save(Zeroizing::new(format!(
@@ -145,7 +146,7 @@ fn anonymous_offer(model: &Model) -> Value {
     })
 }
 
-// The ACP client distinguishes removal from the local keyring and
+// The ACP client distinguishes removal from local storage and
 // confirmation by the issuer. Never report a remote sign-out on failure.
 fn sign_out_result(confirmed: bool) -> ManagementResult<Value> {
     if confirmed {
@@ -175,7 +176,7 @@ fn unavailable() -> ManagementError {
 }
 
 /// Called only under the private launcher root lock. Persist non-secret UUID
-/// metadata; the OS keyring remains the exclusive secret store.
+/// metadata; secrets belong in the granted credential store.
 #[cfg(unix)]
 pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, LaunchError> {
     use std::{
@@ -255,19 +256,16 @@ pub fn provision_accounts(_: &Path, _: &[String]) -> Result<Vec<String>, LaunchE
 
 impl Host {
     /// Each grant names an exact UUID chosen by the trusted launcher.
-    /// Keyring names are host-derived, not client-controlled.
+    /// Slot names are host-derived, not client-controlled.
     pub fn new(
-        backend: Option<&str>,
+        store: Option<&AccountStore>,
         specs: &[String],
         anonymous_specs: &[String],
         limits: Limits,
     ) -> Result<Self, LaunchError> {
-        if backend.is_some_and(|kind| kind != "keyring")
-            || (!specs.is_empty() && backend.is_none())
-            || (specs.is_empty() && anonymous_specs.is_empty())
-        {
+        if specs.is_empty() && anonymous_specs.is_empty() {
             return Err(io::Error::other(
-                "managed ACP requires a keyring account or anonymous model grant",
+                "managed ACP requires an account or anonymous model grant",
             )
             .into());
         }
@@ -313,9 +311,9 @@ impl Host {
                     io::Error::other("provider has no verified credential enrollment").into(),
                 );
             }
-            let slot = credentials::store(&format!(
-                "keyring:fbp.account.{provider}.{connection}.{profile_id}"
-            ))?;
+            let slot = store
+                .ok_or_else(|| io::Error::other("managed accounts require a credential store"))?
+                .slot(&format!("fbp.account.{provider}.{connection}.{profile_id}"))?;
             let browser = if *provider == "openai" && *connection == chatgpt::CONNECTION {
                 // ACP begin selects a connection. Never guess which account
                 // to overwrite if multiple browser grants would match.
@@ -695,7 +693,7 @@ impl Management for Host {
                 }}}))
             }
             Err(_) => Ok(json!({"Failed":{"reason":{"code":"AuthenticationRequired",
-                "message":"ChatGPT sign-in failed. Check plan access and the unlocked keyring, then sign in again."}}})),
+                "message":"ChatGPT sign-in failed. Check plan access and credential storage, then sign in again."}}})),
         }
     }
 
@@ -1031,7 +1029,13 @@ fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_lo
         .iter()
         .map(|pair| format!("{pair}/{}", Uuid::new_v4()))
         .collect();
-    let mut host = Host::new(Some("keyring"), &accounts, &[], Limits::default()).unwrap();
+    let mut host = Host::new(
+        Some(&AccountStore::Keyring),
+        &accounts,
+        &[],
+        Limits::default(),
+    )
+    .unwrap();
     let before = host.providers().unwrap();
     let capabilities = host.capabilities().unwrap();
     host.project = Some(std::fs::File::open(".").unwrap());

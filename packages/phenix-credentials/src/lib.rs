@@ -6,7 +6,10 @@
 use std::{error::Error, fmt, sync::RwLock};
 use zeroize::Zeroizing;
 
+mod fallback;
 pub mod oauth;
+
+pub use fallback::FallbackSecret;
 
 #[cfg(unix)]
 mod private_file;
@@ -16,6 +19,8 @@ pub use private_file::PrivateFileSecret;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
     Unavailable,
+    /// The backend does not exist here. It is neither locked nor failing.
+    NoBackend,
     InvalidEncoding,
     InvalidName,
     InvalidOAuthConfiguration,
@@ -29,6 +34,7 @@ impl fmt::Display for SecretError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Unavailable => "credential unavailable",
+            Self::NoBackend => "credential backend is not present",
             Self::InvalidEncoding => "invalid credential encoding",
             Self::InvalidName => "invalid credential source name",
             Self::InvalidOAuthConfiguration => "invalid OAuth configuration",
@@ -128,7 +134,7 @@ pub struct FileSecret(std::fs::File);
 
 #[cfg(unix)]
 impl FileSecret {
-    pub const MAX_BYTES: usize = 16 * 1024;
+    pub const MAX_BYTES: usize = 64 * 1024; // Includes signed OAuth credentials.
 
     pub fn new(file: std::fs::File) -> Result<Self, SecretError> {
         let source = Self(file);

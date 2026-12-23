@@ -56,7 +56,7 @@ pub struct RunArgs {
     /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed ACP.
     #[arg(long, requires = "session_root")]
     pub grant_anonymous_model: Vec<String>,
-    /// Explicit managed credential backend (keyring).
+    /// Where managed accounts keep secrets: auto, keyring or file.
     #[arg(long)]
     pub credential_store: Option<String>,
     /// Exact provider connection, required for remote providers.

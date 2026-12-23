@@ -737,7 +737,6 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             )
             .into());
         }
-        let backend = args.credential_store.as_deref();
         let mut accounts = args.grant_account;
         // A rotating browser registration requires one stable, locked owner.
         if accounts
@@ -752,16 +751,18 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
         let root = args.session_root.as_deref().map(PathBuf::from);
         let _lock = root.as_deref().map(lock_session_root).transpose()?;
         if !args.grant_provider.is_empty() {
-            if backend != Some("keyring") {
-                return Err(io::Error::other("managed accounts require keyring").into());
-            }
             let root = root.as_deref().ok_or_else(|| {
                 io::Error::other("provider provisioning requires a private session root")
             })?;
             accounts.extend(management::provision_accounts(root, &args.grant_provider)?);
         }
+        let store = args
+            .credential_store
+            .as_deref()
+            .map(|kind| credentials::AccountStore::new(kind, root.as_deref()))
+            .transpose()?;
         let mut management = management::Host::new(
-            backend,
+            store.as_ref(),
             &accounts,
             &args.grant_anonymous_model,
             provider_limits,

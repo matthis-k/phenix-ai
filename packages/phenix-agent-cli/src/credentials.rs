@@ -6,6 +6,7 @@ use phenix_provider::{AccountIdentity, CredentialVerification, Limits, ProviderF
 use std::{
     error::Error,
     io::{self, IsTerminal, Read},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use zeroize::Zeroizing;
@@ -36,7 +37,7 @@ pub(super) fn store(spec: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
     match kind {
         #[cfg(unix)]
         "file" => {
-            use std::{fs::File, path::Path};
+            use std::fs::File;
             let path = Path::new(name);
             if !path.is_absolute() {
                 return Err(io::Error::other("credential slot must be an absolute path").into());
@@ -62,6 +63,81 @@ pub(super) fn store(spec: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
         )),
         _ => Err(io::Error::other("unsupported or non-writable credential source").into()),
     }
+}
+
+/// Where managed accounts keep their secrets, chosen by the launcher.
+pub enum AccountStore {
+    #[cfg(target_os = "linux")]
+    Keyring,
+    /// Private files in this directory, plaintext at rest.
+    File(PathBuf),
+    /// The keyring where one exists, otherwise private files.
+    #[cfg(target_os = "linux")]
+    Auto(PathBuf),
+}
+
+impl AccountStore {
+    /// Files stay under the private session root, whose lock gives this
+    /// process exclusive use of them.
+    pub fn new(kind: &str, root: Option<&Path>) -> Result<Self, LaunchError> {
+        let files = || {
+            root.map(|root| root.join(".credentials"))
+                .ok_or_else(|| io::Error::other("credential files require a private session root"))
+        };
+        Ok(match kind {
+            #[cfg(target_os = "linux")]
+            "keyring" => Self::Keyring,
+            "file" => Self::File(files()?),
+            #[cfg(target_os = "linux")]
+            "auto" => Self::Auto(files()?),
+            #[cfg(not(target_os = "linux"))]
+            "auto" => Self::File(files()?),
+            _ => {
+                return Err(
+                    io::Error::other("expected credential store auto, keyring or file").into(),
+                );
+            }
+        })
+    }
+
+    pub fn slot(&self, name: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
+        #[cfg(target_os = "linux")]
+        use phenix_credentials_secret_service::KeyringSecret;
+        Ok(match self {
+            #[cfg(target_os = "linux")]
+            Self::Keyring => Arc::new(KeyringSecret::new(name)?),
+            Self::File(directory) => Arc::new(private_file(directory, name)?),
+            #[cfg(target_os = "linux")]
+            Self::Auto(directory) => Arc::new(phenix_credentials::FallbackSecret::new(
+                KeyringSecret::new(name)?,
+                private_file(directory, name)?,
+            )),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn private_file(
+    directory: &Path,
+    name: &str,
+) -> Result<phenix_credentials::PrivateFileSecret, LaunchError> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(0o700).create(directory) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+        _ => {}
+    }
+    if !std::fs::symlink_metadata(directory)?.is_dir() {
+        return Err(io::Error::other("credential directory must not be a symlink").into());
+    }
+    Ok(phenix_credentials::PrivateFileSecret::new(
+        std::fs::File::open(directory)?,
+        name,
+    )?)
+}
+
+#[cfg(not(unix))]
+fn private_file(_: &Path, _: &str) -> Result<MemorySecret, LaunchError> {
+    Err(io::Error::other("private credential files require Unix").into())
 }
 
 fn validate_secret(secret: &str) -> io::Result<()> {
@@ -249,6 +325,27 @@ mod tests {
             CredentialVerification::Accepted
         );
         assert_eq!(slot.load().unwrap().as_str(), "accepted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_files_are_private_and_need_a_session_root() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(AccountStore::new("file", None).is_err());
+        assert!(AccountStore::new("auto", None).is_err());
+        assert!(AccountStore::new("plaintext", None).is_err());
+        let root = std::env::temp_dir().join(format!("phenix-accounts-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let open = || AccountStore::new("file", Some(&root)).unwrap().slot("a.b");
+        open().unwrap().save(Zeroizing::new("key".into())).unwrap();
+        assert_eq!(open().unwrap().load().unwrap().as_str(), "key");
+        let directory = root.join(".credentials");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&directory), 0o700);
+        assert_eq!(mode(&directory.join("a.b")), 0o600);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open().is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

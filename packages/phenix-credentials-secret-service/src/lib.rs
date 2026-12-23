@@ -3,13 +3,17 @@
 #![cfg(target_os = "linux")]
 
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
-use secret_service::{EncryptionType, blocking::SecretService};
-use std::{collections::HashMap, sync::Mutex};
+use secret_service::{
+    EncryptionType, Error,
+    blocking::{Collection, SecretService},
+};
+use std::{collections::HashMap, io::ErrorKind, sync::Mutex};
 use zeroize::Zeroizing;
 
 /// A host-selected item in the default desktop keyring. Attribute values
 /// identify the slot, not the secret; do not put sensitive information there.
 /// Access uses an encrypted D-Bus session. A locked keyring fails closed.
+/// Without a Secret Service or a default keyring, operations return `NoBackend`.
 /// The host owns the slot exclusively across processes.
 pub struct KeyringSecret {
     slot: String,
@@ -43,6 +47,43 @@ impl KeyringSecret {
     }
 }
 
+fn connect() -> Result<SecretService<'static>, SecretError> {
+    SecretService::connect(EncryptionType::Dh).map_err(|error| {
+        // `secret-service` recognizes only some forms of absence itself.
+        let absent = match &error {
+            Error::Unavailable => true,
+            Error::Zbus(zbus::Error::Connection(error, _)) => {
+                matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                )
+            }
+            Error::Zbus(zbus::Error::MethodError(name, ..)) => {
+                name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+            }
+            _ => false,
+        };
+        if absent {
+            SecretError::NoBackend
+        } else {
+            SecretError::Unavailable
+        }
+    })
+}
+
+fn unlocked<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, SecretError> {
+    let collection = service
+        .get_default_collection()
+        .map_err(|error| match error {
+            Error::NoResult => SecretError::NoBackend,
+            _ => SecretError::Unavailable,
+        })?;
+    match collection.is_locked() {
+        Ok(false) => Ok(collection),
+        _ => Err(SecretError::Unavailable),
+    }
+}
+
 impl SecretSource for KeyringSecret {
     fn load(&self) -> Result<Zeroizing<String>, SecretError> {
         self.lookup()?.ok_or(SecretError::Unavailable)
@@ -53,11 +94,8 @@ impl SecretStore for KeyringSecret {
     fn lookup(&self) -> Result<Option<Zeroizing<String>>, SecretError> {
         let fail = SecretError::Unavailable;
         let _operation = self.operation.lock().map_err(|_| fail)?;
-        let service = SecretService::connect(EncryptionType::Dh).map_err(|_| fail)?;
-        let collection = service.get_default_collection().map_err(|_| fail)?;
-        if collection.is_locked().map_err(|_| fail)? {
-            return Err(fail);
-        }
+        let service = connect()?;
+        let collection = unlocked(&service)?;
         let items = collection
             .search_items(self.attributes())
             .map_err(|_| fail)?;
@@ -84,11 +122,8 @@ impl SecretStore for KeyringSecret {
         }
         let fail = SecretError::Unavailable;
         let _operation = self.operation.lock().map_err(|_| fail)?;
-        let service = SecretService::connect(EncryptionType::Dh).map_err(|_| fail)?;
-        let collection = service.get_default_collection().map_err(|_| fail)?;
-        if collection.is_locked().map_err(|_| fail)? {
-            return Err(fail);
-        }
+        let service = connect()?;
+        let collection = unlocked(&service)?;
         let items = collection
             .search_items(self.attributes())
             .map_err(|_| fail)?;
@@ -119,11 +154,8 @@ impl SecretStore for KeyringSecret {
     fn clear(&self) -> Result<(), SecretError> {
         let fail = SecretError::Unavailable;
         let _operation = self.operation.lock().map_err(|_| fail)?;
-        let service = SecretService::connect(EncryptionType::Dh).map_err(|_| fail)?;
-        let collection = service.get_default_collection().map_err(|_| fail)?;
-        if collection.is_locked().map_err(|_| fail)? {
-            return Err(fail);
-        }
+        let service = connect()?;
+        let collection = unlocked(&service)?;
         let items = collection
             .search_items(self.attributes())
             .map_err(|_| fail)?;
