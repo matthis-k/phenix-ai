@@ -19,10 +19,10 @@ permissions:
 
 jobs:
   promote:
-    uses: matthis-k/phenix-flake-ci/.github/workflows/promote.yml@238fe18a20d7ce312a724e1f2d0b8a905640aedc
+    uses: matthis-k/phenix-flake-ci/.github/workflows/promote.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
     with:
       commit: ${{ inputs.commit }}
-      library_ref: 238fe18a20d7ce312a724e1f2d0b8a905640aedc
+      library_ref: 879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
       dry_run: ${{ inputs.dry_run }}
     secrets:
       promotion_token: ${{ secrets.PROMOTION_TOKEN }}
