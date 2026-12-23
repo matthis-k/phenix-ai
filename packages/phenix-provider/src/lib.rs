@@ -5,6 +5,7 @@ use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
 use phenix_provider_json::Codecs;
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -370,10 +371,62 @@ pub struct ModelCatalog {
     pub labels: std::collections::BTreeMap<String, String>,
 }
 
+/// A protocol offered by a plugin. Provider declarations refer to it by ID and
+/// supply options, so neither side depends on the other's crate.
+///
+/// ```
+/// # use phenix_provider::{ModelBuild, ModelProtocol, ProtocolFactory};
+/// # struct Echo;
+/// # impl ModelProtocol for Echo {
+/// #     fn id(&self) -> &str { "echo" }
+/// #     fn model(&self, _: ModelBuild) -> Result<phenix_agent::model::Model, phenix_graph::Failure> {
+/// #         unimplemented!()
+/// #     }
+/// # }
+/// // A plugin adds this to its registrar.
+/// let offer = ProtocolFactory::new("echo", |_options| Ok(Echo));
+/// ```
+#[derive(Clone)]
+pub struct ProtocolFactory {
+    id: String,
+    build: Arc<BuildProtocol>,
+}
+
+type BuildProtocol = dyn Fn(&Value) -> Result<Arc<dyn ModelProtocol>, Failure> + Send + Sync;
+
+impl ProtocolFactory {
+    /// `build` validates the options and must return a protocol with this ID.
+    pub fn new<P: ModelProtocol + 'static>(
+        id: &str,
+        build: impl Fn(&Value) -> Result<P, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            build: Arc::new(move |options| Ok(Arc::new(build(options)?))),
+        }
+    }
+}
+
+impl Contribution for ProtocolFactory {
+    const KIND: &'static str = "agent.provider-protocol";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Clone)]
+enum ProtocolSource {
+    Embedded(Arc<dyn ModelProtocol>),
+    Named(Value),
+}
+
+/// A protocol used by a connection: embedded in the provider, or named and
+/// resolved from the loaded plugins when the host selects the connection.
 #[derive(Clone)]
 pub struct ProtocolDefinition {
     id: String,
-    protocol: Arc<dyn ModelProtocol>,
+    source: ProtocolSource,
     discovery: Option<Arc<dyn ModelDiscovery>>,
 }
 
@@ -386,7 +439,19 @@ impl ProtocolDefinition {
         Ok(Self {
             id,
             discovery: protocol.default_discovery(),
-            protocol: Arc::new(protocol),
+            source: ProtocolSource::Embedded(Arc::new(protocol)),
+        })
+    }
+
+    /// Refer to the [`ProtocolFactory`] with this ID in any loaded plugin.
+    pub fn named(id: &str, options: Value) -> Result<Self, Failure> {
+        if !valid_id(id) {
+            return Err(fail("invalid provider protocol identity"));
+        }
+        Ok(Self {
+            id: id.into(),
+            source: ProtocolSource::Named(options),
+            discovery: None,
         })
     }
 
@@ -394,6 +459,48 @@ impl ProtocolDefinition {
         self.discovery = Some(Arc::new(discovery));
         self
     }
+
+    fn resolve(
+        &self,
+        plugins: &PluginSet,
+        leases: &mut Vec<ContributionHandle<ProtocolFactory>>,
+    ) -> Result<ResolvedProtocol, Failure> {
+        let id = &self.id;
+        let (protocol, discovery) = match &self.source {
+            ProtocolSource::Embedded(protocol) => (protocol.clone(), None),
+            ProtocolSource::Named(options) => {
+                let mut offers = plugins
+                    .snapshots()
+                    .filter_map(|snapshot| snapshot.get::<ProtocolFactory>(id));
+                let offer = offers
+                    .next()
+                    .ok_or_else(|| fail(&format!("no loaded plugin offers protocol {id:?}")))?;
+                if offers.next().is_some() {
+                    return Err(fail(&format!("several plugins offer protocol {id:?}")));
+                }
+                let lease = Arc::new(offer.clone());
+                let protocol = (offer.build)(options).map_err(|error| error.with_lease(lease))?;
+                if protocol.id() != id {
+                    return Err(fail(&format!("plugin built a protocol other than {id:?}")));
+                }
+                leases.push(offer);
+                let discovery = protocol.default_discovery();
+                (protocol, discovery)
+            }
+        };
+        Ok(ResolvedProtocol {
+            id: id.clone(),
+            protocol,
+            discovery: self.discovery.clone().or(discovery),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct ResolvedProtocol {
+    id: String,
+    protocol: Arc<dyn ModelProtocol>,
+    discovery: Option<Arc<dyn ModelDiscovery>>,
 }
 
 #[derive(Clone)]
@@ -503,7 +610,13 @@ impl PluginInstance for ProviderDefinition {
     }
 }
 
-type ProviderLease = Arc<ContributionHandle<ProviderDefinition>>;
+/// Keeps the provider's revision and those of its named protocols alive.
+struct Revisions {
+    provider: ContributionHandle<ProviderDefinition>,
+    protocols: Vec<ContributionHandle<ProtocolFactory>>,
+}
+
+type ProviderLease = Arc<Revisions>;
 
 /// Durable local account identity chosen by the host. A caller may restore
 /// this ID from its own persisted account metadata. It grants no authority.
@@ -556,11 +669,13 @@ pub struct ProviderFactory {
     revision: u64,
     provider: String,
     connection: ConnectionDefinition,
+    protocols: Vec<ResolvedProtocol>,
     lease: ProviderLease,
 }
 
 impl ProviderFactory {
     /// Resolve only committed contributions from the host's live plugin set.
+    /// Fails if a protocol named by the connection has no single offer.
     pub fn select(
         plugins: &PluginSet,
         plugin: &str,
@@ -571,31 +686,47 @@ impl ProviderFactory {
             .snapshots()
             .find(|snapshot| snapshot.name() == plugin)
             .ok_or_else(|| fail("provider plugin is not loaded"))?;
-        let lease = Arc::new(
-            snapshot
-                .get::<ProviderDefinition>(provider)
-                .ok_or_else(|| fail("provider contribution is not loaded"))?,
-        );
-        let connection = lease
+        let definition = snapshot
+            .get::<ProviderDefinition>(provider)
+            .ok_or_else(|| fail("provider contribution is not loaded"))?;
+        let connection = definition
             .connections
             .iter()
             .find(|candidate| candidate.id == connection)
             .ok_or_else(|| fail("unknown provider connection"))?
             .clone();
+        let mut leases = Vec::new();
+        let protocols = connection
+            .protocols
+            .iter()
+            .map(|protocol| protocol.resolve(plugins, &mut leases))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             plugin: plugin.into(),
             revision: snapshot.revision(),
             provider: provider.into(),
             connection,
-            lease,
+            protocols,
+            lease: Arc::new(Revisions {
+                provider: definition,
+                protocols: leases,
+            }),
         })
     }
 
     fn require_current(&self, plugins: &PluginSet) -> Result<(), Failure> {
-        if plugins.snapshots().any(|snapshot| {
-            snapshot.name() == self.plugin
-                && Arc::ptr_eq(snapshot.revision_identity(), self.lease.revision_identity())
-        }) {
+        let loaded = |revision: &Arc<()>| {
+            plugins
+                .snapshots()
+                .any(|snapshot| Arc::ptr_eq(snapshot.revision_identity(), revision))
+        };
+        if loaded(self.lease.provider.revision_identity())
+            && self
+                .lease
+                .protocols
+                .iter()
+                .all(|protocol| loaded(protocol.revision_identity()))
+        {
             Ok(())
         } else {
             Err(fail(
@@ -762,11 +893,10 @@ impl ProviderInstance {
         Ok(outcome)
     }
 
-    fn protocol(&self, plugins: &PluginSet, id: &str) -> Result<&ProtocolDefinition, Failure> {
+    fn protocol(&self, plugins: &PluginSet, id: &str) -> Result<&ResolvedProtocol, Failure> {
         self.factory.require_current(plugins)?;
         require_active(&self.authority.active)?;
         self.factory
-            .connection
             .protocols
             .iter()
             .find(|protocol| protocol.id == id)
@@ -1156,6 +1286,80 @@ mod tests {
         );
         plugins.unload(&key).unwrap();
         assert!(ProviderFactory::select(&plugins, "provider.custom", "custom", "api").is_err());
+    }
+
+    #[test]
+    fn named_protocols_are_resolved_from_loaded_plugins() {
+        struct Offers;
+        impl PluginInstance for Offers {
+            fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+                registrar.add(ProtocolFactory::new("fixture", |options| {
+                    if options["valid"] == true {
+                        Ok(Fixture)
+                    } else {
+                        Err(fail("bad options"))
+                    }
+                }))?;
+                registrar.add(ProtocolFactory::new("mismatch", |_| Ok(Fixture)))
+            }
+        }
+        let provider = |protocol: &str, valid: bool| {
+            let options = serde_json::json!({ "valid": valid });
+            let connection = ConnectionDefinition::new(
+                "api",
+                Endpoint::new("https://example.org/v1").unwrap(),
+                Anonymous,
+                vec![ProtocolDefinition::named(protocol, options).unwrap()],
+            )
+            .unwrap();
+            ProviderDefinition::new("custom", vec![connection]).unwrap()
+        };
+        let mut catalog = PluginCatalog::new();
+        let custom = catalog.register("provider.custom", Ok).unwrap();
+        let first = catalog.register("first", |()| Ok(Offers)).unwrap();
+        let second = catalog.register("second", |()| Ok(Offers)).unwrap();
+        let mut plugins = catalog.instance();
+        let error = |plugins: &PluginSet| {
+            ProviderFactory::select(plugins, "provider.custom", "custom", "api")
+                .err()
+                .unwrap()
+                .summary()
+                .to_owned()
+        };
+
+        // The provider loads first: resolution does not depend on order.
+        plugins.load(&custom, provider("fixture", true)).unwrap();
+        assert_eq!(
+            error(&plugins),
+            r#"no loaded plugin offers protocol "fixture""#
+        );
+        plugins.load(&first, ()).unwrap();
+        let selected = select(&plugins);
+        assert_eq!(selected.protocol_ids().collect::<Vec<_>>(), ["fixture"]);
+        assert!(selected.authorize_anonymous(&plugins, account("a")).is_ok());
+
+        plugins.load(&second, ()).unwrap();
+        assert_eq!(
+            error(&plugins),
+            r#"several plugins offer protocol "fixture""#
+        );
+        plugins.unload(&second).unwrap();
+
+        // Replacing the protocol plugin invalidates earlier selections.
+        plugins.reload(&first, ()).unwrap();
+        assert!(
+            selected
+                .authorize_anonymous(&plugins, account("a"))
+                .is_err()
+        );
+
+        plugins.reload(&custom, provider("fixture", false)).unwrap();
+        assert_eq!(error(&plugins), "bad options");
+        plugins.reload(&custom, provider("mismatch", true)).unwrap();
+        assert_eq!(
+            error(&plugins),
+            r#"plugin built a protocol other than "mismatch""#
+        );
     }
 
     #[test]

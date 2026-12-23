@@ -1851,6 +1851,7 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-provider-json",
+ "serde_json",
  "url",
  "uuid",
  "zeroize",
@@ -1875,6 +1876,7 @@ dependencies = [
  "phenix-agent",
  "phenix-credentials",
  "phenix-graph",
+ "phenix-plugin",
  "phenix-provider",
  "phenix-provider-json",
  "phenix-provider-sse",
@@ -1892,7 +1894,6 @@ version = "0.1.0"
 dependencies = [
  "phenix-graph",
  "phenix-provider",
- "phenix-provider-openai",
  "phenix-provider-sse",
  "serde_json",
 ]

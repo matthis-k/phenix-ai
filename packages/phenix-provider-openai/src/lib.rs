@@ -7,10 +7,14 @@ use phenix_agent::{
     model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
 };
 use phenix_graph::Failure;
-use phenix_provider::{Authorization, Limits, ModelBuild, ModelDiscovery, ModelProtocol};
+use phenix_plugin::{PluginInstance, Registrar};
+use phenix_provider::{
+    Authorization, Limits, ModelBuild, ModelDiscovery, ModelProtocol, ProtocolFactory,
+};
 use phenix_provider_json::Codecs;
-use serde_json::json;
-use std::sync::Arc;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{borrow::Cow, sync::Arc};
 
 mod catalog;
 pub mod chatgpt;
@@ -25,23 +29,26 @@ mod roundtrip;
 
 /// Chat Completions protocol adapter; provider identity and request
 /// authorization are supplied by the selected provider declaration.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct ChatCompletions {
-    route: &'static str,
-    catalog: Option<&'static str>,
+    route: Cow<'static, str>,
+    catalog: Option<Cow<'static, str>>,
     send_parallel_tool_calls: bool,
 }
 
 impl Default for ChatCompletions {
     fn default() -> Self {
-        Self::with_routes("chat/completions", Some("models"))
+        Self::with_routes("chat/completions", Some("models".into()))
     }
 }
 
 impl ChatCompletions {
-    pub fn with_routes(route: &'static str, catalog: Option<&'static str>) -> Self {
+    pub fn with_routes(
+        route: impl Into<Cow<'static, str>>,
+        catalog: Option<Cow<'static, str>>,
+    ) -> Self {
         Self {
-            route,
+            route: route.into(),
             catalog,
             send_parallel_tool_calls: true,
         }
@@ -58,16 +65,17 @@ impl ChatCompletions {
 
 impl ModelProtocol for ChatCompletions {
     fn id(&self) -> &str {
-        "chat-completions"
+        CHAT_COMPLETIONS
     }
 
     fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
         self.catalog
+            .clone()
             .map(|route| Arc::new(OpenAiCatalog::new(route)) as Arc<dyn ModelDiscovery>)
     }
 
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
-        model(build, self.route, Wire::Chat(*self))
+        model(build, &self.route, Wire::Chat(self.clone()))
     }
 }
 
@@ -75,7 +83,7 @@ struct Responses;
 
 impl ModelProtocol for Responses {
     fn id(&self) -> &str {
-        "responses"
+        RESPONSES
     }
 
     fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
@@ -90,6 +98,57 @@ impl ModelProtocol for Responses {
     }
 }
 
+const CHAT_COMPLETIONS: &str = "chat-completions";
+const RESPONSES: &str = "responses";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatOptions {
+    route: String,
+    /// Model catalog in the OpenAI format, if the provider has one.
+    catalog: Option<String>,
+    /// See [`ChatCompletions::without_parallel_tool_calls_parameter`].
+    #[serde(default = "enabled")]
+    parallel_tool_calls_parameter: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponsesOptions {}
+
+fn options<T: DeserializeOwned>(protocol: &str, options: &Value) -> Result<T, Failure> {
+    T::deserialize(options).map_err(|error| fail(format!("{protocol} options: {error}")))
+}
+
+/// Plugin offering `chat-completions` and `responses` to any provider.
+pub struct Protocols;
+
+pub fn protocols() -> Result<Protocols, Failure> {
+    Ok(Protocols)
+}
+
+impl PluginInstance for Protocols {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+        registrar.add(ProtocolFactory::new(CHAT_COMPLETIONS, |value| {
+            let chat: ChatOptions = options(CHAT_COMPLETIONS, value)?;
+            let protocol = ChatCompletions::with_routes(chat.route, chat.catalog.map(Cow::from));
+            Ok(if chat.parallel_tool_calls_parameter {
+                protocol
+            } else {
+                protocol.without_parallel_tool_calls_parameter()
+            })
+        }))?;
+        // ChatGPT's stateless Responses variant and its account catalog.
+        registrar.add(ProtocolFactory::new(RESPONSES, |value| {
+            options::<ResponsesOptions>(RESPONSES, value).map(|_| Responses)
+        }))
+    }
+}
+
 /// Each connection has exactly one model protocol. A ChatGPT session can
 /// never fall back to API-key billing or Chat Completions.
 pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
@@ -101,20 +160,23 @@ pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
         "api",
         endpoint.clone(),
         ApiKey::bearer(),
-        vec![ProtocolDefinition::new(ChatCompletions::default())?],
+        vec![ProtocolDefinition::named(
+            CHAT_COMPLETIONS,
+            json!({ "route": "chat/completions", "catalog": "models" }),
+        )?],
     )?
     .with_verifier(catalog::AccountCatalog::Api);
     let plan = ConnectionDefinition::new(
         chatgpt::CONNECTION,
         endpoint,
         ApiKey::bearer(),
-        vec![ProtocolDefinition::new(Responses)?],
+        vec![ProtocolDefinition::named(RESPONSES, json!({}))?],
     )?
     .with_verifier(catalog::AccountCatalog::Plan);
     ProviderDefinition::new("openai", vec![api, plan])
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Wire {
     Chat(ChatCompletions),
     Responses,
@@ -145,7 +207,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
         ModelProfile::new(provider, model),
         context,
         move || Backend {
-            protocol,
+            protocol: protocol.clone(),
             endpoint: target.url().into(),
             authorize: {
                 let target = target.clone();
@@ -189,7 +251,7 @@ impl ModelBackend for Backend {
             }
         }
         let turn = self.turn.as_ref().expect("active turn");
-        let body = match self.protocol {
+        let body = match &self.protocol {
             Wire::Chat(chat) => chat.request(&profile.model, turn, self.limits)?,
             Wire::Responses => responses::request(&profile.model, turn, self.limits)?,
         };
@@ -201,7 +263,7 @@ impl ModelBackend for Backend {
             self.limits,
             turn.exchange.clone(),
             cancellation,
-            self.protocol,
+            self.protocol.clone(),
         )
     }
 }
@@ -242,7 +304,6 @@ fn fail(message: impl Into<String>) -> Failure {
 mod tests {
     use super::*;
     use phenix_agent::conversation::TurnRecord;
-    use serde_json::Value;
 
     #[test]
     fn request_replays_text_history_and_rejects_oversized_input() {

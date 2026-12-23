@@ -125,8 +125,9 @@ provider abstraction.
 ### Plugin manifest
 
 `plugins.json` selects the plugins compiled into the launcher. It is an object
-keyed by plugin name; each value is keyed by contribution kind. `provider` is
-the only kind so far. No entry is required, and an empty object is valid.
+keyed by plugin name. Each value is either `plugin`, a Rust entry point that can
+contribute anything, or `provider`, data for one provider. No entry is required,
+and an empty object is valid. The order of entries does not matter.
 
 An endpoint that speaks an existing protocol is data:
 
@@ -146,23 +147,34 @@ An endpoint that speaks an existing protocol is data:
 ```
 
 - `auth` is `"bearer"`, `"anonymous"` or `{ "header": "x-api-key" }`.
-- Omit `catalog` if the provider has no model catalog in the OpenAI format.
-- Set `parallel_tool_calls_parameter` to `false` if the endpoint rejects that field.
+- `protocol` maps protocol IDs to their options. A loaded plugin must offer each one.
 - The connection ID is always `api`.
 
-Anything else is Rust. Name a `fn() -> Result<ProviderDefinition, Failure>` and
-the Cargo package that owns it, and add the package to this crate's dependencies:
+`protocols.basic` offers the default protocols:
+
+- `chat-completions` takes `route`, and `catalog` if the provider has a model
+  catalog in the OpenAI format. Set `parallel_tool_calls_parameter` to `false` if
+  the endpoint rejects that field.
+- `responses` takes no options. It is the ChatGPT account variant, not a general
+  Responses adapter.
+
+A `plugin` entry names a `fn() -> Result<impl PluginInstance, Failure>` and the
+Cargo package that owns it. Add the package to this crate's dependencies:
 
 ```json
 {
   "provider.example": {
-    "provider": { "package": "example-provider", "entry": "example_provider::definition" }
+    "plugin": { "package": "example-provider", "entry": "example_provider::definition" }
   }
 }
 ```
 
-Unknown keys fail the build. Invalid endpoints and duplicate provider IDs fail
-when the plugins load; run `phenix-agent provider list` to check them.
+A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
+by contributing a `ProtocolFactory`. A provider that is only useful with its own
+protocol can embed it with `ProtocolDefinition::new`.
+
+Unknown keys fail the build. Invalid endpoints, unknown protocol options, missing
+or ambiguous protocols and duplicate provider IDs fail when the plugins load; run `phenix-agent provider list` to check them.
 Durable sessions are bound to the provider ID, so changing it prevents their
 restore.
 
@@ -175,10 +187,10 @@ manifest to the one to build. Use ordinary attribute set operations:
 phenix-agent.override {
   plugins =
     defaults:
-    lib.getAttrs [ "provider.openai" "provider.openrouter" ] defaults
+    lib.getAttrs [ "protocols.basic" "provider.openai" "provider.openrouter" ] defaults
     // {
       "provider.example" = {
-        provider = {
+        plugin = {
           src = inputs.example-provider;
           package = "example-provider";
           entry = "example_provider::definition";

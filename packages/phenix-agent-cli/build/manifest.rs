@@ -1,20 +1,23 @@
-//! The plugin manifest format: an object keyed by plugin name, whose values
-//! are keyed by contribution kind. `provider` is the only kind so far.
+//! The plugin manifest format: an object keyed by plugin name. Each value has
+//! exactly one of these forms:
 //!
-//! A provider is either a Rust entry point (`package`, `entry`) or data for a
-//! protocol adapter (`id`, `endpoint`, `auth`, `protocol`). `package` names the
-//! Cargo dependency that owns `entry`, for tools that edit Cargo dependencies.
+//! - `plugin`: a Rust entry point (`package`, `entry`) returning a
+//!   `Result<impl PluginInstance, Failure>`. It can contribute anything.
+//!   `package` names the Cargo dependency that owns `entry`, for tools that
+//!   edit Cargo dependencies.
+//! - `provider`: data for a provider (`id`, `endpoint`, `auth`, `protocol`).
+//!   `protocol` maps protocol IDs to options for the plugin offering them.
 //!
-//! Unknown keys and malformed entry paths are errors here. The provider library
-//! validates endpoints, routes and identities when the plugins load.
+//! Unknown keys and malformed entry paths are errors here. Endpoints,
+//! identities, protocols and their options are validated when plugins load.
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt::Write};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Plugin {
-    // Becomes optional once a second contribution kind exists.
-    provider: serde_json::Value,
+#[serde(rename_all = "kebab-case")]
+enum Plugin {
+    Plugin(Entry),
+    Provider(Provider),
 }
 
 #[derive(Deserialize)]
@@ -26,11 +29,11 @@ struct Entry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declaration {
+struct Provider {
     id: String,
     endpoint: String,
     auth: Auth,
-    protocol: Protocol,
+    protocol: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -42,69 +45,51 @@ enum Auth {
     Header(String),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Protocol {
-    ChatCompletions(ChatCompletions),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatCompletions {
-    route: String,
-    catalog: Option<String>,
-    /// Set to false for endpoints that reject the `parallel_tool_calls` field.
-    #[serde(default = "yes")]
-    parallel_tool_calls_parameter: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
 /// Emit a slice expression of `(plugin name, constructor)` pairs.
 pub fn generate(json: &str) -> Result<String, String> {
-    let plugins: BTreeMap<String, Plugin> =
+    let plugins: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(json).map_err(|error| error.to_string())?;
     let mut code = String::from("&[\n");
     for (name, plugin) in plugins {
-        let constructor =
-            provider(plugin.provider).map_err(|error| format!("plugin {name:?}: {error}"))?;
-        writeln!(code, "    ({name:?}, {constructor}),").expect("write to string");
+        let constructor = serde_json::from_value(plugin)
+            .map_err(|error| error.to_string())
+            .and_then(constructor)
+            .map_err(|error| format!("plugin {name:?}: {error}"))?;
+        writeln!(code, "    ({name:?}, || {constructor}),").expect("write to string");
     }
     code.push_str("]\n");
     Ok(code)
 }
 
-fn provider(value: serde_json::Value) -> Result<String, String> {
-    if value.get("entry").is_some() || value.get("package").is_some() {
-        let Entry { package, entry } =
-            serde_json::from_value(value).map_err(|error| error.to_string())?;
-        if package.is_empty() || !is_path(&entry) {
-            return Err(format!(
-                "expected a package and a crate::function entry, got {package:?} and {entry:?}"
-            ));
+fn constructor(plugin: Plugin) -> Result<String, String> {
+    let provider = match plugin {
+        Plugin::Plugin(Entry { package, entry }) => {
+            if package.is_empty() || !is_path(&entry) {
+                return Err(format!(
+                    "expected a package and a crate::function entry, got {package:?} and {entry:?}"
+                ));
+            }
+            return Ok(format!("Ok(Box::new(::{entry}()?))"));
         }
-        return Ok(format!("::{entry}"));
-    }
-    let Declaration {
+        Plugin::Provider(provider) => provider,
+    };
+    let Provider {
         id,
         endpoint,
         auth,
-        protocol: Protocol::ChatCompletions(chat),
-    } = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        protocol,
+    } = provider;
     let auth = match auth {
-        Auth::Bearer => "ApiKey::bearer()".into(),
-        Auth::Anonymous => "Anonymous".into(),
-        Auth::Header(name) => format!("ApiKey::header({name:?})?"),
+        Auth::Bearer => "::phenix_provider::ApiKey::bearer()".into(),
+        Auth::Anonymous => "::phenix_provider::Anonymous".into(),
+        Auth::Header(name) => format!("::phenix_provider::ApiKey::header({name:?})?"),
     };
-    let ChatCompletions { route, catalog, .. } = &chat;
-    let mut protocol = format!("ChatCompletions::with_routes({route:?}, {catalog:?})");
-    if !chat.parallel_tool_calls_parameter {
-        protocol.push_str(".without_parallel_tool_calls_parameter()");
-    }
+    let protocols: Vec<_> = protocol
+        .into_iter()
+        .map(|(id, options)| (id, options.to_string()))
+        .collect();
     Ok(format!(
-        "|| ProviderDefinition::single({id:?}, Endpoint::new({endpoint:?})?, {auth}, {protocol})"
+        "provider({id:?}, {endpoint:?}, {auth}, &{protocols:?})"
     ))
 }
 

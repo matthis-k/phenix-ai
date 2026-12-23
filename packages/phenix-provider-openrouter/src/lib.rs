@@ -5,15 +5,18 @@ use phenix_provider::{
     ApiKey, ConnectionDefinition, CredentialVerification, CredentialVerifier, Endpoint,
     ObservationContext, ProtocolDefinition, ProviderDefinition,
 };
-use phenix_provider_openai::ChatCompletions;
 use phenix_provider_sse::{Error, Request, get_json};
+use serde_json::json;
 
 pub fn definition() -> Result<ProviderDefinition, Failure> {
     let connection = ConnectionDefinition::new(
         "api",
         Endpoint::new("https://openrouter.ai/api/v1")?,
         ApiKey::bearer(),
-        vec![ProtocolDefinition::new(ChatCompletions::default())?],
+        vec![ProtocolDefinition::named(
+            "chat-completions",
+            json!({ "route": "chat/completions", "catalog": "models" }),
+        )?],
     )?
     .with_verifier(KeyVerifier);
     ProviderDefinition::new("openrouter", vec![connection])

@@ -4,23 +4,25 @@ use super::{Limits, fail};
 use phenix_graph::Failure;
 use phenix_provider::{Authorization, ModelDiscovery, ModelListing, ObservationContext};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 /// Catalog format shared by compatible providers. Its route can differ from
 /// the inference route; credentials and provider identity are not embedded.
 pub struct OpenAiCatalog {
-    route: &'static str,
+    route: Cow<'static, str>,
 }
 
 impl OpenAiCatalog {
-    pub fn new(route: &'static str) -> Self {
-        Self { route }
+    pub fn new(route: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            route: route.into(),
+        }
     }
 }
 
 impl ModelDiscovery for OpenAiCatalog {
     fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
-        let target = context.authority.target(self.route)?;
+        let target = context.authority.target(&self.route)?;
         fetch_models(
             target.url(),
             || target.authorize(),
