@@ -25,6 +25,14 @@ Run `python3 ci/verify-invalidation.py` to compare real derivation paths after
 isolated source mutations. It never edits the working tree. The test verifies
 documentation independence and graph/storage source isolation.
 
+## Launcher plugin selection
+
+`nix/agent-plugins.nix` implements the `plugins` override of `phenix-agent`. The
+`agent-plugins` check builds a trimmed selection with an outside data plugin and
+the outside crate in `verification/agent-plugin`, in the debug profile. That
+crate locks one package the workspace lacks; keep it that way so the check
+covers lock merging. See [the override's usage](../packages/phenix-agent-cli/README.md#select-plugins-with-nix).
+
 ## Regenerate the workflow
 
 `ci/maintenance.nix` declares the source checks and how CI builds the flake
