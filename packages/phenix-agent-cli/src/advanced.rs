@@ -1,6 +1,6 @@
 //! Advanced is an explicit host composition. Only the project environment
 //! gets a directory handle. History search sees this session's completed text.
-use super::{BTreeMap, Codecs, Conversation, Environment, Error, File, LocalFiles, Tool, io};
+use super::{BTreeMap, Conversation, Environment, Error, File, LocalFiles, Tool, io};
 use phenix_agent::model::context::ContextSource;
 use phenix_frontend_acp::ToolApproval;
 use serde_json::{Value, json};
@@ -13,7 +13,6 @@ type LaunchError = Box<dyn Error + Send + Sync>;
 pub struct ChatTools {
     pub local: Environment,
     pub additional: BTreeMap<String, Environment>,
-    pub codecs: Codecs,
     pub context_turns: Option<usize>,
 }
 
@@ -22,7 +21,6 @@ impl ChatTools {
         Ok(Self {
             local: files.environment()?,
             additional: BTreeMap::new(),
-            codecs: files.codecs()?,
             context_turns: None,
         })
     }
@@ -120,10 +118,6 @@ pub fn extend(
     );
     if base.additional.insert(PROJECT.into(), project).is_some() {
         return Err(io::Error::other("duplicate project environment").into());
-    }
-    let text = phenix_provider_json::text();
-    if base.codecs.get(text.native()).is_none() {
-        base.codecs.register(text)?;
     }
     base.context_turns = Some(RECENT);
     Ok((base, approval))
@@ -234,7 +228,7 @@ fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
     use std::collections::BTreeSet;
     let compose = |advanced: bool| {
         let (_, history) = super::open_history(":memory:").unwrap();
-        // Nonempty base exercises local grants, extra environments and a preloaded codec.
+        // Nonempty base exercises local grants, extra environments and codec binding.
         let files =
             LocalFiles::parse(&[format!("sample={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))])
                 .unwrap();
@@ -250,17 +244,22 @@ fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
         } else {
             base
         };
-        let host = harness::compose(
-            |context| {
-                let bindings = tools.codecs.bind(&context.tools).unwrap();
+        let models = harness::Models::new().try_with_tool_contributions(
+            harness::DEFAULT_MODEL_PLUGIN,
+            |context, contributions| {
+                let bindings = super::chat_codecs(contributions)?.bind(&context.tools)?;
                 assert!(bindings.iter().any(|b| b.environment() == "other"));
                 assert!(
                     bindings
                         .iter()
                         .any(|b| b.descriptor().name == super::READ_TEXT)
                 );
-                MockModel::default()
+                Ok(MockModel::default())
             },
+        );
+        let host = harness::compose_selected(
+            models,
+            Default::default(),
             tools.local,
             tools.additional,
             Composition {

@@ -47,27 +47,29 @@ impl PrivateFileSecret {
 
 impl SecretSource for PrivateFileSecret {
     fn load(&self) -> Result<Zeroizing<String>, SecretError> {
-        self.check_directory()?;
-        let fd = fs::openat(
-            &self.directory,
-            self.name.as_str(),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|error| {
-            if error == Errno::LOOP {
-                SecretError::InsecureFile
-            } else {
-                SecretError::Unavailable
-            }
-        })?;
-        let value = FileSecret::new(File::from(fd))?.load()?;
-        self.check_directory()?;
-        Ok(value)
+        self.lookup()?.ok_or(SecretError::Unavailable)
     }
 }
 
 impl SecretStore for PrivateFileSecret {
+    fn lookup(&self) -> Result<Option<Zeroizing<String>>, SecretError> {
+        self.check_directory()?;
+        let fd = match fs::openat(
+            &self.directory,
+            self.name.as_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP) => return Err(SecretError::InsecureFile),
+            Err(_) => return Err(SecretError::Unavailable),
+        };
+        let value = FileSecret::new(File::from(fd))?.load()?;
+        self.check_directory()?;
+        Ok(Some(value))
+    }
+
     /// Replace atomically within the granted directory. Concurrent readers
     /// see the old or new complete value. A failed directory sync may mean
     /// the replacement occurred but its crash durability is uncertain.
@@ -137,6 +139,7 @@ mod tests {
     fn stored_key_survives_reopen_and_atomic_rotation() {
         let dir = directory();
         let slot = PrivateFileSecret::new(File::open(dir.path()).unwrap(), "key").unwrap();
+        assert!(slot.lookup().unwrap().is_none());
         assert_eq!(slot.load().err(), Some(SecretError::Unavailable));
         slot.save(Zeroizing::new("first".into())).unwrap();
         let old = File::open(dir.path().join("key")).unwrap();
