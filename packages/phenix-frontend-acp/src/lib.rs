@@ -30,7 +30,7 @@ mod tests;
 mod transport;
 pub use agent_client_protocol::schema::v1::{ListSessionsResponse, SessionInfo};
 pub use agent_client_protocol::{Error as ManagementError, Result as ManagementResult};
-pub use management::{AccountSelector, Management};
+pub use management::{AccountSelector, Management, UsageQuery};
 pub use transport::{SessionAction, serve, serve_with_management};
 
 const OWNER: &str = "phenix.frontend.acp";
@@ -267,10 +267,14 @@ impl Session {
             }
             match turn.poll().map_err(|error| {
                 if let Some(problem) = ModelProblem::from_error(error.as_ref()) {
-                    return acp::Error::internal_error().data(serde_json::json!({
+                    let mut data = serde_json::json!({
                         "format": "phenix.basic.error.v1", "code": "ModelFailed",
                         "message": problem.message(),
-                    }));
+                    });
+                    if problem.is_usage_limit() {
+                        data["usage_limit"] = true.into();
+                    }
+                    return acp::Error::internal_error().data(data);
                 }
                 match TurnLimitExceeded::from_error(error.as_ref()) {
                     Some(limit) => internal(&limit.to_string()),

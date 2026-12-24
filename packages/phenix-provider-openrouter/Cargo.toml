@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+phenix-agent = { path = "../phenix-agent" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-provider = { path = "../phenix-provider" }
 phenix-provider-sse = { path = "../phenix-provider-sse" }

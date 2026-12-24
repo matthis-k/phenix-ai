@@ -30,24 +30,29 @@ mod prompt;
 mod session;
 mod stream;
 mod tools;
+mod usage;
 
 use session::Session;
 
 pub const PROVIDER: &str = "claude-code";
 pub const CONNECTION: &str = "local";
+const EXECUTABLE: &str = "claude";
 
 /// Runs `claude` from `PATH`. The connection is anonymous because Phenix
 /// supplies no credential, not because Claude Code runs without an account.
 pub fn definition() -> Result<ProviderDefinition, Failure> {
     ProviderDefinition::new(
         PROVIDER,
-        vec![ConnectionDefinition::new(
-            CONNECTION,
-            // Required by the declaration. Only Claude Code contacts Anthropic.
-            Endpoint::new("https://api.anthropic.com")?,
-            Anonymous,
-            vec![ProtocolDefinition::new(ClaudeCode::new("claude"))?],
-        )?],
+        vec![
+            ConnectionDefinition::new(
+                CONNECTION,
+                // Required by the declaration. Only Claude Code contacts Anthropic.
+                Endpoint::new("https://api.anthropic.com")?,
+                Anonymous,
+                vec![ProtocolDefinition::new(ClaudeCode::new(EXECUTABLE))?],
+            )?
+            .with_usage(usage::PlanUsage(EXECUTABLE.into())),
+        ],
     )
 }
 

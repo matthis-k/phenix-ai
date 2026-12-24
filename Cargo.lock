@@ -1973,6 +1973,7 @@ source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=86e6b6f9df41b9
 name = "phenix-provider"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.1",
  "phenix-agent",
  "phenix-credentials",
  "phenix-graph",
@@ -2037,6 +2038,7 @@ dependencies = [
 name = "phenix-provider-openrouter"
 version = "0.1.0"
 dependencies = [
+ "phenix-agent",
  "phenix-graph",
  "phenix-provider",
  "phenix-provider-sse",

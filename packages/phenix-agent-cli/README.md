@@ -608,6 +608,33 @@ journal to the new model and replays the history. The new provider receives the
 earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
 
+### Read usage limits
+
+`_phenix/session/usage` with a `session_id` reports how much the account of that
+session has left. It asks no model. The capability
+`io.github.matthis-k.phenix-ai/usageReports` announces it.
+
+```json
+{"reported": true, "observed_at": 1798106400, "windows": [
+  {"id": "seven_day", "label": "week", "scope": "subscription", "model": null,
+   "unit": "percent", "limit": 100, "remaining": 60, "resets_at": 1798261200}]}
+```
+
+Each window is one limit. `remaining: 0` means that it is reached. A limit with a
+`model` applies only to models whose name contains that text. Times are Unix
+seconds. Unknown values are null. `reported: false` means that the provider did
+not opt in, so its usage is unknown.
+
+| Provider | Source |
+| --- | --- |
+| Claude Code | Plan limits, as in its `/usage` |
+| OpenRouter | Budgets of the API key, not the credit balance |
+
+ChatGPT documents no way to read usage. When it refuses a prompt because of a
+limit, the error data has `"usage_limit": true`.
+
+A provider opts in with `ConnectionDefinition::with_usage`.
+
 ### Reopen managed and Advanced conversations
 
 Use `session/list` to find conversations in the launcher's project.

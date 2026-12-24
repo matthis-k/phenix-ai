@@ -19,7 +19,11 @@ pub struct Usage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotaWindow {
     pub id: String,
+    /// Short name of the limit for display, such as "week".
+    pub label: String,
     pub scope: String,
+    /// Set if the limit applies only to models whose name contains this text.
+    pub model: Option<String>,
     pub unit: String,
     pub limit: Option<u64>,
     pub remaining: Option<u64>,

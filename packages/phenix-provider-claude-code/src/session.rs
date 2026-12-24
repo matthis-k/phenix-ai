@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-const ARGUMENTS: &[&str] = &[
+pub(crate) const ARGUMENTS: &[&str] = &[
     "-p",
     "--output-format=stream-json",
     "--verbose",
@@ -294,7 +294,7 @@ impl Iterator for Response {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::stream::{NO_TOOLS, SIGNED_OUT};
     use phenix_agent::{ToolInvocation, ToolOutcome, model::ModelProblem, tools::ToolDescriptor};
@@ -302,10 +302,10 @@ mod tests {
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
     /// A stand-in for `claude` that runs the given shell script.
-    struct Fake(PathBuf);
+    pub(crate) struct Fake(pub PathBuf);
 
     impl Fake {
-        fn new(name: &str, script: &str) -> Self {
+        pub(crate) fn new(name: &str, script: &str) -> Self {
             let directory = std::env::temp_dir()
                 .join(format!("phenix-claude-code-{}-{name}", std::process::id()));
             fs::create_dir_all(&directory).unwrap();

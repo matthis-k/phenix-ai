@@ -80,11 +80,25 @@ pub enum ModelOutput {
 /// short identifiers such as an error code, so it cannot carry provider prose
 /// or credentials.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelProblem(Cow<'static, str>);
+pub struct ModelProblem {
+    message: Cow<'static, str>,
+    usage_limit: bool,
+}
 
 impl ModelProblem {
     pub const fn new(message: &'static str) -> Self {
-        Self(Cow::Borrowed(message))
+        Self {
+            message: Cow::Borrowed(message),
+            usage_limit: false,
+        }
+    }
+
+    /// The account used up a limit. Not for a short pause between requests.
+    pub const fn usage_limit(message: &'static str) -> Self {
+        Self {
+            message: Cow::Borrowed(message),
+            usage_limit: true,
+        }
     }
 
     /// Append what identifies the failure: "message (HTTP 400, code)".
@@ -102,11 +116,18 @@ impl ModelProblem {
         if details.is_empty() {
             return Self::new(message);
         }
-        Self(format!("{message} ({}).", details.join(", ")).into())
+        Self {
+            message: format!("{message} ({}).", details.join(", ")).into(),
+            usage_limit: false,
+        }
     }
 
     pub fn message(&self) -> &str {
-        &self.0
+        &self.message
+    }
+
+    pub fn is_usage_limit(&self) -> bool {
+        self.usage_limit
     }
 
     /// Recover the problem across driver and graph failure boundaries only.
@@ -120,7 +141,7 @@ impl ModelProblem {
 
 impl std::fmt::Display for ModelProblem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -128,7 +149,7 @@ impl std::error::Error for ModelProblem {}
 
 impl From<ModelProblem> for GraphFailure {
     fn from(problem: ModelProblem) -> Self {
-        GraphFailure::external(problem.0.clone(), problem)
+        GraphFailure::external(problem.message.clone(), problem)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Provider authoring: the selected protocol creates an ordinary Model plugin.
 //! No second runtime, credential registry or agent loop.
-use phenix_agent::model::Model;
+use phenix_agent::model::{Model, status::ProviderStatus};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
@@ -12,11 +12,14 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+mod usage;
+pub use usage::{UsageReporter, units_left, unix_time};
 
 fn fail(message: &str) -> Failure {
     Failure::application_message(message)
@@ -508,6 +511,7 @@ pub struct ConnectionDefinition {
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
+    usage: Option<Arc<dyn UsageReporter>>,
     protocols: Vec<ProtocolDefinition>,
 }
 
@@ -530,12 +534,19 @@ impl ConnectionDefinition {
             endpoint,
             auth: Arc::new(auth),
             verifier: None,
+            usage: None,
             protocols,
         })
     }
 
     pub fn with_verifier(mut self, verifier: impl CredentialVerifier + 'static) -> Self {
         self.verifier = Some(Arc::new(verifier));
+        self
+    }
+
+    /// Opt in to usage reports. See [`ProviderInstance::usage`].
+    pub fn with_usage(mut self, reporter: impl UsageReporter + 'static) -> Self {
+        self.usage = Some(Arc::new(reporter));
         self
     }
 }
@@ -753,6 +764,11 @@ impl ProviderFactory {
         self.connection.verifier.is_some()
     }
 
+    /// Whether this connection opted in to usage reports.
+    pub fn reports_usage(&self) -> bool {
+        self.connection.usage.is_some()
+    }
+
     pub fn plugin_id(&self) -> &str {
         &self.plugin
     }
@@ -890,6 +906,41 @@ impl ProviderInstance {
         }
         require_active(&self.authority.active)?;
         Ok(outcome)
+    }
+
+    /// Ask how much of its limits this account has left, without inference.
+    /// `None` means that the connection does not report usage. A caller that
+    /// compares accounts must treat that as unknown.
+    pub fn usage(
+        &self,
+        plugins: &PluginSet,
+        limits: Limits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<ProviderStatus>, Failure> {
+        self.factory.require_current(plugins)?;
+        require_active(&self.authority.active)?;
+        let Some(reporter) = &self.factory.connection.usage else {
+            return Ok(None);
+        };
+        let windows = reporter
+            .report(ObservationContext {
+                authority: &self.authority,
+                limits,
+                cancelled: &cancelled,
+            })
+            .map_err(|error| error.with_lease(self.factory.lease.clone()))?;
+        if cancelled() {
+            return Err(fail("usage report cancelled"));
+        }
+        require_active(&self.authority.active)?;
+        Ok(Some(ProviderStatus {
+            observed_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|now| now.as_secs()),
+            windows,
+            ..Default::default()
+        }))
     }
 
     fn protocol(&self, plugins: &PluginSet, id: &str) -> Result<&ResolvedProtocol, Failure> {
@@ -1076,6 +1127,9 @@ mod tests {
             .authorize(&plugins, account("local"), secret.clone())
             .unwrap();
         let verify = || instance.verify_credentials(&plugins, Limits::default(), || false);
+        // Without an opted-in reporter, usage is unknown and nothing is asked.
+        let usage = || instance.usage(&plugins, Limits::default(), || false);
+        assert_eq!(usage().unwrap(), None);
         assert_eq!(verify().unwrap(), CredentialVerification::Accepted);
         secret.save(Zeroizing::new("other".into())).unwrap();
         assert_eq!(verify().unwrap(), CredentialVerification::Rejected);
