@@ -593,22 +593,22 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
     }
 }
 
+#[derive(Clone)]
+struct FailingModel(phenix_graph::Failure);
+impl phenix_agent::model::ModelBackend for FailingModel {
+    fn respond(
+        &mut self,
+        _: phenix_agent::ModelInput,
+        _: &phenix_agent::model::ModelProfile,
+        _: &phenix_agent::model::context::ModelContext,
+        _: Option<phenix_graph::process::Cancellation>,
+    ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
+        Err(self.0.clone())
+    }
+}
+
 #[test]
 fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
-    #[derive(Clone)]
-    struct FailingModel(phenix_graph::Failure);
-    impl phenix_agent::model::ModelBackend for FailingModel {
-        fn respond(
-            &mut self,
-            _: phenix_agent::ModelInput,
-            _: &phenix_agent::model::ModelProfile,
-            _: &phenix_agent::model::context::ModelContext,
-            _: Option<phenix_graph::process::Cancellation>,
-        ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
-            Err(self.0.clone())
-        }
-    }
-
     for (failure, expected) in [
         (
             phenix_graph::Failure::external("private context", TurnLimitExceeded::ToolCalls),
@@ -637,6 +637,27 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
             Some(expected)
         );
     }
+}
+
+#[test]
+fn acp_shows_a_model_problem_to_the_user() {
+    let model = FailingModel(ModelProblem("sign in first").into());
+    let mut session = streaming(model, false, TurnLimits::default());
+    let error = session
+        .prompt(
+            prompt(),
+            &mut JobWorker::new().unwrap(),
+            || false,
+            |_, _| false,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.data.unwrap(),
+        serde_json::json!({
+            "format": "phenix.basic.error.v1", "code": "ModelFailed", "message": "sign in first",
+        })
+    );
 }
 
 #[test]

@@ -245,7 +245,7 @@
               release = false;
               plugins =
                 defaults:
-                lib.getAttrs [ "provider.groq" ] defaults
+                lib.getAttrs [ "protocols.basic" "provider.groq" ] defaults
                 // {
                   "provider.example-data" = {
                     provider = {
@@ -256,7 +256,7 @@
                     };
                   };
                   "provider.example-rust" = {
-                    provider = {
+                    plugin = {
                       src = ./verification/agent-plugin;
                       package = "phenix-agent-plugin-verification";
                       entry = "phenix_agent_plugin_verification::definition";

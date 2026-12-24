@@ -125,8 +125,9 @@ provider abstraction.
 ### Plugin manifest
 
 `plugins.json` selects the plugins compiled into the launcher. It is an object
-keyed by plugin name; each value is keyed by contribution kind. `provider` is
-the only kind so far. No entry is required, and an empty object is valid.
+keyed by plugin name. Each value is either `plugin`, a Rust entry point that can
+contribute anything, or `provider`, data for one provider. No entry is required,
+and an empty object is valid. The order of entries does not matter.
 
 An endpoint that speaks an existing protocol is data:
 
@@ -146,23 +147,34 @@ An endpoint that speaks an existing protocol is data:
 ```
 
 - `auth` is `"bearer"`, `"anonymous"` or `{ "header": "x-api-key" }`.
-- Omit `catalog` if the provider has no model catalog in the OpenAI format.
-- Set `parallel_tool_calls_parameter` to `false` if the endpoint rejects that field.
+- `protocol` maps protocol IDs to their options. A loaded plugin must offer each one.
 - The connection ID is always `api`.
 
-Anything else is Rust. Name a `fn() -> Result<ProviderDefinition, Failure>` and
-the Cargo package that owns it, and add the package to this crate's dependencies:
+`protocols.basic` offers the default protocols:
+
+- `chat-completions` takes `route`, and `catalog` if the provider has a model
+  catalog in the OpenAI format. Set `parallel_tool_calls_parameter` to `false` if
+  the endpoint rejects that field.
+- `responses` takes no options. It is the ChatGPT account variant, not a general
+  Responses adapter.
+
+A `plugin` entry names a `fn() -> Result<impl PluginInstance, Failure>` and the
+Cargo package that owns it. Add the package to this crate's dependencies:
 
 ```json
 {
   "provider.example": {
-    "provider": { "package": "example-provider", "entry": "example_provider::definition" }
+    "plugin": { "package": "example-provider", "entry": "example_provider::definition" }
   }
 }
 ```
 
-Unknown keys fail the build. Invalid endpoints and duplicate provider IDs fail
-when the plugins load; run `phenix-agent provider list` to check them.
+A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
+by contributing a `ProtocolFactory`. A provider that is only useful with its own
+protocol can embed it with `ProtocolDefinition::new`.
+
+Unknown keys fail the build. Invalid endpoints, unknown protocol options, missing
+or ambiguous protocols and duplicate provider IDs fail when the plugins load; run `phenix-agent provider list` to check them.
 Durable sessions are bound to the provider ID, so changing it prevents their
 restore.
 
@@ -175,10 +187,10 @@ manifest to the one to build. Use ordinary attribute set operations:
 phenix-agent.override {
   plugins =
     defaults:
-    lib.getAttrs [ "provider.openai" "provider.openrouter" ] defaults
+    lib.getAttrs [ "protocols.basic" "provider.openai" "provider.openrouter" ] defaults
     // {
       "provider.example" = {
-        provider = {
+        plugin = {
           src = inputs.example-provider;
           package = "example-provider";
           entry = "example_provider::definition";
@@ -245,6 +257,38 @@ OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
 protocol work, not new endpoint declarations. ChatGPT subscription auth requires
 its own supported login lifecycle. xAI's current Responses interface is a
 target of the Responses adapter rather than adding a new legacy integration.
+
+### Claude through Claude Code
+
+The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
+turn. Claude Code signs in and contacts Anthropic itself. Phenix never sees
+the credential, so the connection counts as anonymous. Install Claude Code, run
+`claude` in a terminal and sign in first. Phenix does not offer that sign-in:
+[Anthropic does not permit it in third-party applications](https://code.claude.com/docs/en/legal-and-compliance).
+
+```sh
+printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --profile local \
+  --provider claude-code --connection local --protocol claude-code --model sonnet \
+  --credential anonymous --database :memory:
+```
+
+For managed or Advanced ACP, grant each model you want to offer, for example
+`--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
+aliases or full names that `claude --model` accepts.
+
+- A signed-in Claude plan pays through its limits. If `ANTHROPIC_API_KEY` is set
+  where Phenix starts, Claude Code bills that key instead.
+- Claude Code runs without its own tools, project files, hooks, plugins or MCP
+  servers, and does not store the session. It still tells the model the working
+  directory and platform.
+- Claude can request the Phenix tools you granted. Phenix asks for approval and
+  runs them as for any other model. Claude Code reaches them through an MCP
+  server on 127.0.0.1 that exists for that turn and requires a random token. If
+  an organization policy blocks MCP servers, the turn fails with a message.
+- `--provider-timeout-seconds` restarts after each tool, so waiting for your
+  approval does not count.
+- Phenix sends the conversation as JSON text with `@` escaped. Otherwise, Claude
+  Code would attach any file named as `@path` in a prompt or an earlier answer.
 
 ### Anonymous live smoke test
 
@@ -443,7 +487,7 @@ phenix-agent run --frontend acp --profile managed \
 
 The example UUID is illustrative; the real host must supply its own stable
 account UUID. The launcher grants an exact provider/connection/account.
-The runtime derives its keyring slot from that complete identity. The
+The runtime derives its credential slot from that complete identity. The
 existing ACP authentication UI can enumerate only granted actionable
 authentication methods, submit a key, query provider verification and
 remove the local credential. Arbitrary slot names and paths are not
@@ -466,15 +510,28 @@ For an installed editor launcher, use `--grant-provider openrouter/api`
 instead of hardcoding a UUID. The launcher must grant an existing private
 `--session-root`. Under that root's exclusive lock, Phenix creates/reuses
 one stable local account identity per explicitly granted connection.
-The registry contains UUID metadata only; the secret stays in Secret Service.
+The registry contains UUID metadata only; the secret stays in the credential store.
 This initially provisions one Personal profile per connection; additional
 independent account identities can be explicitly granted. No automatic
 provider routing or account pool is involved.
 
 ### Shared Basic and Advanced accounts
 
-Use the following grants for either managed preset on Linux with an unlocked
-Secret Service. Choose a provider in `:Phenix auth`. The browser must share the
+`--credential-store` decides where the secrets of managed accounts go:
+
+| Value | Storage |
+| --- | --- |
+| `keyring` (recommended) | The unlocked desktop keyring (Linux Secret Service) |
+| `file` | `.credentials/` in the session root, one mode 0600 file per account |
+| `auto` | The keyring where one exists, otherwise files |
+
+Files are **not encrypted**: anyone who can read your files, or a backup of them,
+can use the account. `auto` never writes a file because a keyring is locked; unlock
+it instead. After you add a keyring, `auto` moves each secret there when it next
+changes, for example when you sign in again. To check that nothing is left in a
+file, list `.credentials/`.
+
+Use the following grants for either managed preset. Choose a provider in `:Phenix auth`. The browser must share the
 host's loopback interface.
 
 | Grant | Authentication | Inference |
@@ -485,8 +542,8 @@ host's loopback interface.
 
 The ChatGPT grant uses one local registration per launcher root. The host
 checks PKCE, state, signed identity and plan permission before enrollment.
-The ACP client sees a browser URL and an attempt ID. Tokens stay in Secret
-Service. Refresh keeps the enrollment. Signing in again creates a fresh
+The ACP client sees a browser URL and an attempt ID. Tokens stay in the
+credential store. Refresh keeps the enrollment. Signing in again creates a fresh
 enrollment and invalidates earlier sessions. Raw key import, environment
 binding and direct terminal credential selection are disabled for ChatGPT.
 The Responses connection sends the selected history with `store: false`.
@@ -502,7 +559,7 @@ phenix-agent run --frontend acp --profile managed --session-root /private/sessio
   --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B
 ```
 
-You can combine this grant with `--grant-provider openrouter/api --credential-store keyring`.
+You can combine this grant with `--grant-provider openrouter/api --credential-store auto`.
 ACP advertises the anonymous choices under
 `agentCapabilities._meta["io.github.matthis-k.phenix-ai/anonymousModels"]`.
 Send one complete choice as the `modelSelection` value on `session/new`.
@@ -517,7 +574,7 @@ the project. Select a model with tool calling support in the ACP client.
 ```sh
 phenix-agent run --frontend acp --profile advanced --workspace "$(pwd -P)" \
   --session-root /private/sessions --max-tool-calls 8 \
-  --credential-store keyring --grant-provider openrouter/api \
+  --credential-store auto --grant-provider openrouter/api \
   --grant-provider openai/api --grant-provider openai/chatgpt
 ```
 

@@ -6,4 +6,6 @@ edition = "2024"
 [target.'cfg(target_os = "linux")'.dependencies]
 phenix-credentials = { path = "../phenix-credentials" }
 secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+# Only to read the errors that `secret-service` passes through.
+zbus = { version = "5", default-features = false }
 zeroize = "1"

@@ -1,12 +1,24 @@
 {
+  "protocols.basic": {
+    "plugin": {
+      "package": "phenix-provider-openai",
+      "entry": "phenix_provider_openai::protocols"
+    }
+  },
+  "provider.claude-code": {
+    "plugin": {
+      "package": "phenix-provider-claude-code",
+      "entry": "phenix_provider_claude_code::definition"
+    }
+  },
   "provider.openai": {
-    "provider": {
+    "plugin": {
       "package": "phenix-provider-openai",
       "entry": "phenix_provider_openai::definition"
     }
   },
   "provider.openrouter": {
-    "provider": {
+    "plugin": {
       "package": "phenix-provider-openrouter",
       "entry": "phenix_provider_openrouter::definition"
     }
