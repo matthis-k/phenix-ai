@@ -10,20 +10,20 @@ use serde_json::Value;
 
 pub(crate) type Item = Result<ModelOutput, Failure>;
 
-pub(crate) const NOT_INSTALLED: ModelProblem = ModelProblem(
+pub(crate) const NOT_INSTALLED: ModelProblem = ModelProblem::new(
     "Claude Code is not installed, or `claude` is not on the PATH that started Phenix.",
 );
-pub(crate) const SIGNED_OUT: ModelProblem = ModelProblem(
+pub(crate) const SIGNED_OUT: ModelProblem = ModelProblem::new(
     "Claude Code is not signed in. Run `claude` in a terminal, sign in, then send again.",
 );
-pub(crate) const LIMITED: ModelProblem = ModelProblem(
+pub(crate) const LIMITED: ModelProblem = ModelProblem::new(
     "Claude Code reached a usage or rate limit. Run `claude` and enter /usage to see when it resets.",
 );
 pub(crate) const NO_MODEL: ModelProblem =
-    ModelProblem("Your Claude account cannot use this model. Choose another model.");
+    ModelProblem::new("Your Claude account cannot use this model. Choose another model.");
 pub(crate) const FAILED: ModelProblem =
-    ModelProblem("Claude Code could not answer. Run `claude` in a terminal to see why.");
-pub(crate) const NO_TOOLS: ModelProblem = ModelProblem(
+    ModelProblem::new("Claude Code could not answer. Run `claude` in a terminal to see why.");
+pub(crate) const NO_TOOLS: ModelProblem = ModelProblem::new(
     "Claude Code did not load the Phenix tools. Check whether your organization restricts MCP servers.",
 );
 
@@ -119,7 +119,7 @@ impl Decoder {
         let text = event["result"].as_str().unwrap_or_default();
         // API failures keep the subtype "success", so check both fields.
         if event["is_error"] != false || event["subtype"] != "success" {
-            return Err(self.problem.unwrap_or(FAILED).into());
+            return Err(self.problem.clone().unwrap_or(FAILED).into());
         }
         let mut items = Vec::new();
         if self.text.is_empty() {
