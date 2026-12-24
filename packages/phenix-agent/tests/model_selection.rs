@@ -17,7 +17,7 @@ fn candidates() -> Models<'static> {
             use_tool: false,
             ..Default::default()
         })
-        .with_provider("provider-b", |context| fake::provider(context.clone()))
+        .with_provider("provider-b", |_| fake::provider())
 }
 
 #[test]
@@ -125,7 +125,7 @@ impl phenix_plugin::PluginInstance for ModelBundle {
         &self,
         registrar: &mut phenix_plugin::Registrar,
     ) -> Result<(), phenix_plugin::Failure> {
-        use phenix_agent::model::{Model, ModelProfile, context::ModelContext};
+        use phenix_agent::model::{Model, ModelProfile};
         for (offer, model, capability) in [
             ("fast", "chat/tiny", "text"),
             ("deep", "chat/large", "vision"),
@@ -133,7 +133,6 @@ impl phenix_plugin::PluginInstance for ModelBundle {
             Model::new(
                 format!("process-{offer}"),
                 ModelProfile::new("cloud", model).capability(capability),
-                ModelContext::default(),
                 move || MockModel {
                     label: model.into(),
                     use_tool: false,

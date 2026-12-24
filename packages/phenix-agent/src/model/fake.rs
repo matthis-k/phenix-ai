@@ -4,10 +4,9 @@
 
 use super::{
     Model, ModelBackend, ModelOutput, ModelProfile, ModelStream,
-    context::{ContextSource, ModelContext},
     status::{ProviderStatus, QuotaWindow, Usage},
 };
-use crate::{ModelInput, ToolCall, ToolOutcome, ToolValue};
+use crate::{ModelInput, ToolCall, ToolOutcome, ToolValue, TurnPrompt};
 use phenix_graph::{ContractValue, Failure};
 
 #[derive(ContractValue)]
@@ -25,16 +24,16 @@ struct FakeBackend {
 }
 
 /// Dump the full provider-visible context without assuming any tools or skills.
-pub fn provider(context: impl Into<ContextSource>) -> Model {
-    build(context.into(), None)
+pub fn provider() -> Model {
+    build(None)
 }
 
 /// Separate exercise of the structured call and feedback path.
-pub fn tool_roundtrip(context: impl Into<ContextSource>, environment: impl Into<String>) -> Model {
-    build(context.into(), Some(environment.into()))
+pub fn tool_roundtrip(environment: impl Into<String>) -> Model {
+    build(Some(environment.into()))
 }
 
-fn build(context: ContextSource, environment: Option<String>) -> Model {
+fn build(environment: Option<String>) -> Model {
     let profile = ModelProfile::new("fake-provider", "fake-capability-model")
         .capability("text")
         .capability("streaming")
@@ -49,7 +48,7 @@ fn build(context: ContextSource, environment: Option<String>) -> Model {
         expected: profile.clone(),
         responses: 0,
     };
-    Model::new("fake-model", profile, context, move || backend.clone())
+    Model::new("fake-model", profile, move || backend.clone())
 }
 
 impl ModelBackend for FakeBackend {
@@ -57,7 +56,6 @@ impl ModelBackend for FakeBackend {
         &mut self,
         input: ModelInput,
         profile: &ModelProfile,
-        context: &ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         if profile != &self.expected {
@@ -68,13 +66,13 @@ impl ModelBackend for FakeBackend {
         self.responses = self.responses.saturating_add(1);
         let report = ModelOutput::Status(fake_status(self.responses));
         let outputs = match input {
-            ModelInput::Prompt(_) if self.environment.is_none() => vec![
+            ModelInput::Prompt(prompt) if self.environment.is_none() => vec![
                 ModelOutput::Info,
-                ModelOutput::Delta(format!("{context:#?}")),
+                ModelOutput::Delta(format!("{:#?}", prompt.context)),
                 report,
                 ModelOutput::Complete,
             ],
-            ModelInput::Prompt(text) => {
+            ModelInput::Prompt(TurnPrompt { text, context }) => {
                 let environment = self.environment.as_ref().expect("roundtrip mode");
                 let tool = context
                     .tools

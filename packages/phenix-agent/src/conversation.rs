@@ -3,10 +3,10 @@
 //! Interrupted effects remain explicit and require review, never automatic retry.
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, MODEL_CONTRACT, ModelInput,
-    ToolCall, ToolOutcome, ToolResult,
+    PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
     frontend::{Turn, TurnLimits, TurnPoll, attach_cleanup},
     harness::Extension,
-    model::context::{ContextSource, ModelContext},
+    model::context::ModelContext,
 };
 use phenix_graph::process::{ActivationJob, CompletedStep};
 use phenix_graph::{
@@ -45,6 +45,11 @@ const OWNER: &str = "conversation-feedback";
 const CAPTURE: &str = "conversation-feedback";
 const INTENT: &str = "conversation-intent";
 const OUTCOME: &str = "conversation-outcome";
+const HISTORY: &str = "conversation-history";
+const RECENT_OWNER: &str = "conversation-recent-turns";
+const RECENT: &str = "conversation-recent-turns";
+const MODEL: ImportSpec = ImportSpec::new("model", CONTRACTS_PLUGIN, MODEL_CONTRACT);
+const PROMPT: ImportSpec = ImportSpec::new("prompt", CONTRACTS_PLUGIN, PROMPT_CONTRACT);
 const IMPORT: ImportSpec = ImportSpec::new("feedback", CONTRACTS_PLUGIN, FEEDBACK_CONTRACT);
 
 struct JournalPlugin(Conversation);
@@ -53,15 +58,18 @@ impl PluginInstance for JournalPlugin {
         let history = self.0.clone();
         Contribution::dynamic("main", move |context| {
             let feedback = IMPORT.bind(context)?;
-            let model = context.bind_import("model")?;
+            let model = MODEL.bind(context)?;
+            let prompt = PROMPT.bind(context)?;
             Ok(journal_patch(
+                prompt.path(),
                 feedback.path(),
                 model.path(),
                 history.clone(),
             ))
         })
         .require(&IMPORT)
-        .import("model", Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT))
+        .require(&MODEL)
+        .require(&PROMPT)
         .register(registrar)
     }
 }
@@ -117,7 +125,83 @@ fn gate<T: Clone + Send + Sync + 'static>(
         }),
     )
 }
-fn journal_patch(feedback: &str, model: &str, history: Conversation) -> NetworkPatch {
+/// Change the context of each prompt on its way to the model.
+fn context_step(
+    change: impl Fn(&mut ModelContext) -> Result<(), Failure> + Send + Sync + 'static,
+) -> ComponentDef {
+    gate(move |_, input: ModelInput| {
+        let ModelInput::Prompt(mut prompt) = input else {
+            return Err(Failure::application_message(
+                "context step expected a prompt",
+            ));
+        };
+        change(Arc::make_mut(&mut prompt.context))?;
+        Ok(ModelInput::Prompt(prompt))
+    })
+}
+
+struct RecentTurns(usize);
+impl PluginInstance for RecentTurns {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+        let keep = self.0;
+        Contribution::dynamic("main", move |context| {
+            Ok(recent_patch(MODEL.bind(context)?.path(), keep))
+        })
+        .require(&MODEL)
+        .after([Key::new(OWNER, "main")])
+        .register(registrar)
+    }
+}
+
+fn recent_patch(model: &str, keep: usize) -> NetworkPatch {
+    let trim = context_step(move |context| {
+        let skip = context.history.len().saturating_sub(keep);
+        context.history.drain(..skip);
+        Ok(())
+    });
+    NetworkPatch::new([
+        Edit::add(RECENT, trim),
+        Edit::splice(
+            (HISTORY, "output"),
+            (model, "input"),
+            (RECENT, "input"),
+            (RECENT, "output"),
+        ),
+    ])
+}
+
+/// Show the model only the newest `keep` completed turns. Requires
+/// [`Conversation::extension`]; the stored history stays complete.
+pub fn recent_turns(keep: usize) -> Extension {
+    Extension::new(RECENT_OWNER, RecentTurns(keep), move |options, model| {
+        let import = Key::new(RECENT_OWNER, "model");
+        if let Some(allow) = &mut options.imports.allow {
+            allow.insert((import.clone(), model.offer.clone()));
+        }
+        options
+            .imports
+            .selections
+            .insert(import, model.offer.clone());
+        let grants = &mut options
+            .composition
+            .entry(Key::new(RECENT_OWNER, "main"))
+            .or_default()
+            .grants;
+        grants.extend(recent_patch(&model.path, keep).footprints());
+        for (from, to) in [
+            ((HISTORY, "output"), (RECENT, "input")),
+            ((RECENT, "output"), (model.path.as_str(), "input")),
+        ] {
+            grants.insert(Footprint::Connection(ConnectionKey::new(
+                from.into(),
+                to.into(),
+            )));
+        }
+        Ok(())
+    })
+}
+
+fn journal_patch(prompt: &str, feedback: &str, model: &str, history: Conversation) -> NetworkPatch {
     let intents = history.clone();
     let intent = gate(move |context, call: ToolCall| {
         let active = intents
@@ -129,6 +213,8 @@ fn journal_patch(feedback: &str, model: &str, history: Conversation) -> NetworkP
         active.dispatch(&call)?;
         Ok(call)
     });
+    let records = history.clone();
+    let load = context_step(move |context| records.add_history(context));
     let outcome = gate(move |context, input: ModelInput| {
         let ModelInput::ToolResult(result) = &input else {
             return Err(Failure::application_message(
@@ -147,6 +233,13 @@ fn journal_patch(feedback: &str, model: &str, history: Conversation) -> NetworkP
         Ok(input)
     });
     NetworkPatch::new([
+        Edit::add(HISTORY, load),
+        Edit::splice(
+            (prompt, "output"),
+            (model, "input"),
+            (HISTORY, "input"),
+            (HISTORY, "output"),
+        ),
         Edit::add(INTENT, intent),
         Edit::splice(
             (model, "tool"),
@@ -194,14 +287,16 @@ impl Conversation {
         }
     }
 
-    /// Ordinary application gates on the loop's tool and checked-feedback edges.
-    /// Both local and additional environments pass through them. A failed intent
+    /// Ordinary steps on the loop's prompt, tool and checked-feedback edges. The
+    /// prompt step adds this conversation to the model's context.
+    /// Tools in local and additional environments pass through them. A failed intent
     /// write emits no invocation. Capture observes only durably recorded outcomes.
     pub fn extension(&self) -> Extension {
         let history = self.clone();
         Extension::new(OWNER, JournalPlugin(self.clone()), move |options, model| {
             for (id, offer) in [
                 ("feedback", Key::new(LOOP_PLUGIN, "feedback")),
+                ("prompt", Key::new(LOOP_PLUGIN, "prompt")),
                 ("model", model.offer.clone()),
             ] {
                 let import = Key::new(OWNER, id);
@@ -215,9 +310,19 @@ impl Conversation {
                 .entry(Key::new(OWNER, "main"))
                 .or_default()
                 .grants;
-            grants.extend(journal_patch(crate::TOOL_FEEDBACK, &model.path, history).footprints());
+            grants.extend(
+                journal_patch(
+                    crate::PROMPT_ADAPTER,
+                    crate::TOOL_FEEDBACK,
+                    &model.path,
+                    history,
+                )
+                .footprints(),
+            );
             // Splicing needs authority for the concrete replacement edges too.
             for (from, to) in [
+                ((crate::PROMPT_ADAPTER, "output"), (HISTORY, "input")),
+                ((HISTORY, "output"), (model.path.as_str(), "input")),
                 ((model.path.as_str(), "tool"), (INTENT, "input")),
                 ((INTENT, "output"), (crate::TOOL_INVOCATION, "input")),
                 ((crate::TOOL_FEEDBACK, "output"), (OUTCOME, "input")),
@@ -234,24 +339,18 @@ impl Conversation {
 
     /// Freeze completed history and explicitly reviewed interruption context
     /// at the next prompt. Unreviewed attempts are rejected at admission.
-    pub fn context(&self, base: ModelContext) -> ContextSource {
-        let history = self.clone();
-        ContextSource::new(move || {
-            let mut context = base.clone();
-            let records = history
-                .read_history()
-                .map_err(|error| Failure::external("history load failed", error))?;
-            context.history = records.turns;
-            context.recovery = records
-                .recoveries
-                .into_iter()
-                .filter(|record| {
-                    record.attempt.review.is_some() && !record.attempt.tools.is_empty()
-                })
-                .map(|record| record.summary())
-                .collect();
-            Ok(context)
-        })
+    fn add_history(&self, context: &mut ModelContext) -> Result<(), Failure> {
+        let records = self
+            .read_history()
+            .map_err(|error| Failure::external("history load failed", error))?;
+        context.history = records.turns;
+        context.recovery = records
+            .recoveries
+            .into_iter()
+            .filter(|record| record.attempt.review.is_some() && !record.attempt.tools.is_empty())
+            .map(|record| record.summary())
+            .collect();
+        Ok(())
     }
 
     pub fn begin<'a>(

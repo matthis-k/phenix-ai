@@ -79,8 +79,10 @@ impl Diagnostics {
             Edit::add(
                 &prompt_sink,
                 ComponentDef::sink(move |input: &ModelInput| {
-                    if let ModelInput::Prompt(text) = input {
-                        observe_prompt(TraceRecord::Prompt { bytes: text.len() });
+                    if let ModelInput::Prompt(prompt) = input {
+                        observe_prompt(TraceRecord::Prompt {
+                            bytes: prompt.text.len(),
+                        });
                     }
                 }),
             ),

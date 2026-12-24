@@ -4,6 +4,7 @@
 //! only wiring; the model owns response decisions and the tool owns execution.
 //! These local Rust messages are not a provider or protocol wire format.
 
+use model::context::ModelContext;
 use phenix_graph::{
     ComponentDef, Contract, ContractValue, Failure as GraphFailure, Interface, NetworkError,
     PortDef, Process, ProcessContext, ProcessEmission, ProcessFactory, Step, Value,
@@ -34,8 +35,27 @@ pub use tools::ToolValue;
 /// A turn starts with a prompt and can continue with tool feedback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelInput {
-    Prompt(String),
+    Prompt(TurnPrompt),
     ToolResult(ToolResult),
+}
+
+impl ModelInput {
+    /// A prompt without tools, skills or history.
+    pub fn prompt(text: impl Into<String>) -> Self {
+        Self::Prompt(TurnPrompt {
+            text: text.into(),
+            context: Arc::default(),
+        })
+    }
+}
+
+/// A prompt and everything else the model sees for this turn. The loop starts
+/// it with the selected tools and skills. Plugins can extend or trim the
+/// context on the connection between the prompt step and the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnPrompt {
+    pub text: String,
+    pub context: Arc<ModelContext>,
 }
 
 /// A tool's domain outcome is data for the model, not a scheduler failure.
@@ -235,7 +255,8 @@ pub fn tool_contract() -> Contract {
     .unwrap()
 }
 
-/// Typed prompt ingress seam; frontends attach before model-input construction.
+/// Typed prompt ingress seam. Frontends attach to its input; its output carries
+/// the turn's initial model context.
 pub fn prompt_contract() -> Contract {
     Contract::new(
         "agent/prompt@1",
@@ -295,13 +316,21 @@ impl PluginInstance for AgentContracts {
 /// Standalone local agent loop. Additional routing is an ordinary extension.
 pub struct AgentLoop {
     local_tools: BTreeSet<String>,
+    context: Arc<ModelContext>,
 }
 
 impl AgentLoop {
     pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             local_tools: names.into_iter().map(Into::into).collect(),
+            context: Arc::default(),
         }
+    }
+
+    /// Start every turn with this context.
+    pub fn with_context(mut self, context: ModelContext) -> Self {
+        self.context = Arc::new(context);
+        self
     }
 }
 
@@ -433,6 +462,7 @@ impl Process for ToolFeedback {
 impl PluginInstance for AgentLoop {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
         let names = self.local_tools.clone();
+        let turn_context = self.context.clone();
         declare_tools(
             Contribution::new("main", NetworkPatch::new([]))
                 .import("model", Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT)),
@@ -461,6 +491,7 @@ impl PluginInstance for AgentLoop {
                 })
             })?;
             let tools = bind_tools(context, &names, tool_port)?;
+            let turn_context = turn_context.clone();
             let mut edits = vec![
                 Edit::Add {
                     path: TOOL_INVOCATION.into(),
@@ -508,9 +539,14 @@ impl PluginInstance for AgentLoop {
                 Edit::Add {
                     path: PROMPT_ADAPTER.into(),
                     definition: Arc::new(
-                        ComponentDef::map(ModelInput::Prompt)
-                            .claim(&prompt_contract())
-                            .expect("prompt adapter implements its declared contract"),
+                        ComponentDef::map(move |text: String| {
+                            ModelInput::Prompt(TurnPrompt {
+                                text,
+                                context: turn_context.clone(),
+                            })
+                        })
+                        .claim(&prompt_contract())
+                        .expect("prompt adapter implements its declared contract"),
                     ),
                 },
                 Edit::Connect(ConnectionDef {

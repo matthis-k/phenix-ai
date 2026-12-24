@@ -16,7 +16,6 @@ pub mod fake;
 pub mod selection;
 pub mod status;
 
-use context::{ContextSource, ModelContext};
 use status::{ProviderReport, ProviderStatus};
 
 /// Advertised metadata, not authorization. Capability names are open;
@@ -108,7 +107,8 @@ impl From<ModelProblem> for GraphFailure {
 
 pub type ModelStream = Box<dyn Iterator<Item = Result<ModelOutput, GraphFailure>> + Send>;
 
-/// Provider-specific state lives in the backend, not in the graph library.
+/// Provider-specific state lives in the backend, not in the graph library. A
+/// prompt carries the turn's context; tool feedback does not repeat it.
 /// This immediate adapter is cooperative between items; implementations
 /// which block inside respond/next block their executing worker.
 pub trait ModelBackend: Send + 'static {
@@ -116,7 +116,6 @@ pub trait ModelBackend: Send + 'static {
         &mut self,
         input: ModelInput,
         profile: &ModelProfile,
-        context: &ModelContext,
         cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, GraphFailure>;
 }
@@ -135,18 +134,14 @@ impl Model {
     pub fn new<B: ModelBackend>(
         path: impl Into<String>,
         profile: ModelProfile,
-        context: impl Into<ContextSource>,
         factory: impl Fn() -> B + Send + Sync + 'static,
     ) -> Self {
         let runtime_profile = profile.clone();
-        let context = context.into();
         let definition = ComponentDef::primitive(
             model_contract().required().clone(),
             Arc::new(move || ModelProcess {
                 backend: factory(),
                 profile: runtime_profile.clone(),
-                context_source: context.clone(),
-                context: None,
                 state: State::Idle,
             }),
         );
@@ -197,8 +192,6 @@ enum State {
 struct ModelProcess<B> {
     backend: B,
     profile: ModelProfile,
-    context_source: ContextSource,
-    context: Option<ModelContext>,
     state: State,
 }
 
@@ -221,16 +214,9 @@ impl<B: ModelBackend> Process for ModelProcess<B> {
                 .borrow::<ModelInput>()
                 .ok_or_else(|| GraphFailure::application_message("model expected typed input"))?
                 .clone();
-            if matches!(&input, ModelInput::Prompt(_)) {
-                self.context = Some(self.context_source.load()?);
-            }
-            let snapshot = self.context.as_ref().ok_or_else(|| {
-                GraphFailure::application_message("tool feedback without model context")
-            })?;
             self.state = State::Streaming(self.backend.respond(
                 input,
                 &self.profile,
-                snapshot,
                 context.cancellation(),
             )?);
         }
@@ -262,7 +248,6 @@ impl<B: ModelBackend> Process for ModelProcess<B> {
                         Ok(event(AgentEvent::ToolRequested(call)))
                     }
                     ModelOutput::Complete => {
-                        self.context = None;
                         self.state = State::Done;
                         Ok(event(AgentEvent::Completed))
                     }

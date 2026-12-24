@@ -1,7 +1,6 @@
 //! Advanced is an explicit host composition. Only the project environment
 //! gets a directory handle. History search sees this session's completed text.
 use super::{BTreeMap, Conversation, Environment, Error, File, LocalFiles, Tool, io};
-use phenix_agent::model::context::ContextSource;
 use phenix_frontend_acp::ToolApproval;
 use serde_json::{Value, json};
 
@@ -57,16 +56,6 @@ pub fn project(_: &[String]) -> io::Result<File> {
     Err(io::Error::other(
         "Advanced project reads require Linux openat2",
     ))
-}
-
-pub fn context(source: ContextSource, keep: Option<usize>) -> ContextSource {
-    let Some(keep) = keep else { return source };
-    ContextSource::new(move || {
-        let mut snapshot = source.load()?;
-        let skip = snapshot.history.len().saturating_sub(keep);
-        snapshot.history.drain(..skip);
-        Ok(snapshot)
-    })
 }
 
 fn search(history: &Conversation, query: String) -> Result<String, String> {
@@ -183,30 +172,6 @@ pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError>
             )
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use phenix_agent::{conversation::TurnRecord, model::context::ModelContext};
-
-    #[test]
-    fn only_trim_the_advanced_model_snapshot() {
-        let mut snapshot = ModelContext::default();
-        for index in 0..RECENT + 2 {
-            snapshot.history.push(TurnRecord {
-                prompt: index.to_string(),
-                assistant: String::new(),
-                tools: vec![],
-            });
-        }
-        snapshot.recovery.push("reviewed".into());
-        let source = ContextSource::from(snapshot.clone());
-        let recent = context(source.clone(), Some(RECENT)).load().unwrap();
-        assert_eq!(recent.history, snapshot.history[2..]);
-        assert_eq!(recent.recovery, snapshot.recovery);
-        assert_eq!(context(source, None).load().unwrap(), snapshot);
-    }
 }
 
 #[test]

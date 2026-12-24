@@ -52,7 +52,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         let history = provision(&path);
         assert_eq!(history.load().unwrap(), vec![first.clone()]);
         let host = harness::compose(
-            |context| provider(history.context(context.clone())),
+            |_| provider(),
             Environment::new(),
             BTreeMap::new(),
             Composition {
@@ -118,6 +118,58 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         };
         assert_eq!(next_response, format!("{latest:#?}"));
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
+    let path = std::env::temp_dir().join(format!("phenix-recent-{}.sqlite", std::process::id()));
+    let history = provision(&path);
+    let turns: Vec<_> = (0..3)
+        .map(|index| TurnRecord {
+            prompt: index.to_string(),
+            assistant: String::new(),
+            tools: Vec::new(),
+        })
+        .collect();
+    for (index, turn) in turns.iter().enumerate() {
+        history.append(index, turn).unwrap();
+    }
+    let compose = |extensions| {
+        harness::compose(
+            |_| provider(),
+            Environment::new(),
+            BTreeMap::new(),
+            Composition {
+                extensions,
+                ..Default::default()
+            },
+        )
+    };
+    let recent = phenix_agent::conversation::recent_turns;
+    // The trimming step needs the conversation step it follows.
+    assert!(compose(vec![recent(2)]).is_err());
+    let expected = ModelContext {
+        tools: BTreeMap::from([("local".into(), BTreeMap::new())]),
+        history: turns[1..].to_vec(),
+        ..Default::default()
+    };
+    let host = compose(vec![recent(2), history.extension()]).unwrap();
+    let mut response = String::new();
+    history
+        .run_turn(
+            &host.active().unwrap(),
+            "inspect".into(),
+            Default::default(),
+            |event| {
+                if let AgentEvent::Delta(text) = event {
+                    response.push_str(text);
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(response, format!("{expected:#?}"));
+    assert_eq!(history.load().unwrap()[..3], turns);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -241,7 +293,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
             BTreeMap::new()
         };
         let host = harness::compose(
-            |context| tool_roundtrip(history.context(context.clone()), environment),
+            |_| tool_roundtrip(environment),
             tools(),
             additional,
             Composition {
@@ -313,7 +365,7 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
             BTreeMap::new()
         };
         let host = harness::compose(
-            |context| tool_roundtrip(history.context(context.clone()), environment),
+            |_| tool_roundtrip(environment),
             tools(),
             additional,
             Composition {

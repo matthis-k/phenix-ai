@@ -3,10 +3,9 @@
 //! credentials, filesystem capabilities or unselected plugin contributions.
 
 use crate::{conversation::TurnRecord, tools::ToolDescriptor};
-use phenix_graph::Failure;
 use phenix_kernel::Key;
 use phenix_plugin::Contribution;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 pub type ToolCatalog = BTreeMap<String, BTreeMap<String, ToolDescriptor>>;
 
@@ -28,8 +27,8 @@ impl Contribution for Skill {
 }
 
 /// A model-visible turn snapshot. Empty environment entries are meaningful.
-/// Selected metadata and prior history belong at the model boundary,
-/// not in the graph or plugin registries.
+/// It travels with the prompt, so plugins between the prompt step and the model
+/// can change it without knowing the provider.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelContext {
     pub tools: ToolCatalog,
@@ -38,25 +37,4 @@ pub struct ModelContext {
     /// Host-reviewed interrupted attempts. Descriptive evidence only; never
     /// authorization to replay a tool or assume an unknown effect was rolled back.
     pub recovery: Vec<String>,
-}
-
-/// A model-visible snapshot factory, not an authority to select new tools.
-/// Evaluated once per prompt by the ordinary model adapter.
-#[derive(Clone)]
-pub struct ContextSource(Arc<dyn Fn() -> Result<ModelContext, Failure> + Send + Sync>);
-
-impl ContextSource {
-    pub fn new(load: impl Fn() -> Result<ModelContext, Failure> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(load))
-    }
-
-    pub fn load(&self) -> Result<ModelContext, Failure> {
-        (self.0)()
-    }
-}
-
-impl From<ModelContext> for ContextSource {
-    fn from(context: ModelContext) -> Self {
-        Self::new(move || Ok(context.clone()))
-    }
 }

@@ -84,12 +84,7 @@ fn run_acp(
                 BTreeMap::new()
             };
             let host = harness::compose(
-                |context| {
-                    fake::tool_roundtrip(
-                        conversation.context(context.clone()),
-                        if advanced { "reference" } else { "local" },
-                    )
-                },
+                |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
                 fixture_tools(),
                 additional,
                 Composition {
@@ -356,11 +351,10 @@ fn chat_codecs(tools: &harness::ToolContributions) -> Result<Codecs, phenix_grap
 
 fn chat_host(
     instance: &ProviderInstance,
-    conversation: &Conversation,
     protocol: &str,
     model: &str,
     tools: ChatTools,
-    composition: Composition,
+    mut composition: Composition,
     provider_limits: Limits,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let owner = instance.plugin_id().to_owned();
@@ -369,19 +363,20 @@ fn chat_host(
         additional,
         context_turns,
     } = tools;
-    let models =
-        harness::Models::new().try_with_tool_contributions(owner.clone(), |context, tools| {
-            instance
-                .model(
-                    providers::plugins(),
-                    protocol,
-                    model,
-                    advanced::context(conversation.context(context.clone()), context_turns),
-                    chat_codecs(tools)?,
-                    provider_limits,
-                )
-                .map_err(Into::into)
-        });
+    composition
+        .extensions
+        .extend(context_turns.map(phenix_agent::conversation::recent_turns));
+    let models = harness::Models::new().try_with_tool_contributions(owner.clone(), |_, tools| {
+        instance
+            .model(
+                providers::plugins(),
+                protocol,
+                model,
+                chat_codecs(tools)?,
+                provider_limits,
+            )
+            .map_err(Into::into)
+    });
     harness::compose_selected(
         models,
         ModelSelection {
@@ -493,7 +488,6 @@ fn run_acp_chat(
                 session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
             let host = chat_host(
                 &instance,
-                &conversation,
                 &model.protocol_id,
                 &model.model_id,
                 ChatTools::basic(&files)?,
@@ -765,12 +759,7 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
             BTreeMap::new()
         };
         let host = harness::compose(
-            |context| {
-                fake::tool_roundtrip(
-                    conversation.context(context.clone()),
-                    if advanced { "reference" } else { "local" },
-                )
-            },
+            |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
             fixture_tools(),
             additional,
             Composition {
@@ -833,7 +822,6 @@ fn run_agent(args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>>
     let conversation = terminal_history(&args, model.clone(), &files)?;
     let host = chat_host(
         &instance,
-        &conversation,
         &model.protocol_id,
         &model.model_id,
         ChatTools::basic(&files)?,

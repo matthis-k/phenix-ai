@@ -3,8 +3,8 @@
 
 use crate::{
     AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN, ModelInput, TOOL_CONTRACT, ToolCall,
-    ToolInvocation, ToolOutcome, loop_grants,
-    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, context::ModelContext},
+    ToolInvocation, ToolOutcome, TurnPrompt, loop_grants,
+    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
     tool_contract,
 };
 use phenix_graph::{
@@ -59,11 +59,10 @@ impl ModelBackend for MockModel {
         &mut self,
         input: ModelInput,
         _: &ModelProfile,
-        _: &ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, GraphFailure> {
         let response = match input {
-            ModelInput::Prompt(prompt) if prompt == "list-tools" => {
+            ModelInput::Prompt(prompt) if prompt.text == "list-tools" => {
                 let names = self
                     .available_tools
                     .keys()
@@ -72,7 +71,7 @@ impl ModelBackend for MockModel {
                     .join(", ");
                 self.answer(&names)
             }
-            ModelInput::Prompt(prompt) if self.use_tool => {
+            ModelInput::Prompt(TurnPrompt { text: prompt, .. }) if self.use_tool => {
                 let call = ToolCall {
                     name: self
                         .tool_by_prompt
@@ -92,7 +91,7 @@ impl ModelBackend for MockModel {
                 };
                 outputs([ModelOutput::Tool(call)])
             }
-            ModelInput::Prompt(prompt) => self.answer(&prompt),
+            ModelInput::Prompt(prompt) => self.answer(&prompt.text),
             ModelInput::ToolResult(result) => match result.outcome() {
                 ToolOutcome::Succeeded { output } => {
                     let next = result
@@ -142,7 +141,6 @@ impl PluginInstance for MockModel {
             ModelProfile::new("mock", &self.label)
                 .capability("text")
                 .capability("tools"),
-            ModelContext::default(),
             move || config.clone(),
         )
         .contribute(registrar)

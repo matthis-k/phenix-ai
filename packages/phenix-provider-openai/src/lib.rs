@@ -4,7 +4,7 @@
 
 use phenix_agent::{
     ModelInput,
-    model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
+    model::{Model, ModelBackend, ModelProfile, ModelStream},
 };
 use phenix_graph::Failure;
 use phenix_plugin::{PluginInstance, Registrar};
@@ -187,7 +187,6 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
         provider,
         model,
         authority,
-        context,
         codecs,
         limits,
     } = build;
@@ -205,7 +204,6 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
         // Adapter capabilities do not prove capabilities of the selected
         // remote model. Advertise only capabilities backed by model evidence.
         ModelProfile::new(provider, model),
-        context,
         move || Backend {
             protocol: protocol.clone(),
             endpoint: target.url().into(),
@@ -236,12 +234,15 @@ impl ModelBackend for Backend {
         &mut self,
         input: ModelInput,
         profile: &ModelProfile,
-        context: &ModelContext,
         cancellation: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
-                self.turn = Some(tools::Turn::new(&prompt, context, &self.codecs)?);
+                self.turn = Some(tools::Turn::new(
+                    &prompt.text,
+                    &prompt.context,
+                    &self.codecs,
+                )?);
             }
             ModelInput::ToolResult(result) => {
                 self.turn
@@ -307,7 +308,7 @@ mod tests {
 
     #[test]
     fn request_replays_text_history_and_rejects_oversized_input() {
-        let context = ModelContext {
+        let context = phenix_agent::model::context::ModelContext {
             history: vec![TurnRecord {
                 prompt: "first".into(),
                 assistant: "answer".into(),

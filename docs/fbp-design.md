@@ -72,6 +72,7 @@ Issue stable logical identities independent of physical paths. Resolve them to a
 Start with executable mocks. Exercise real contribution selection, nested extension, replacement, event attachment, cancellation, failure, feedback, and generation ownership before integrating production tools or models.
 
 - Basic harness: accept requests, invoke a model, stream output, dispatch tools, return tool results to the model, and observe completion. Compose the agent loop as a network rather than an opaque process.
+- A prompt carries the turn's model context through the graph. The loop starts it with the selected tools and skills. Other plugins add to it or trim it before it reaches the model, so a provider needs no context source of its own.
 - Advanced (P2) starts from the Basic (P1) composition. With the same host grants, every Basic plugin, authentication method, tool, and codec remains available. Additional plugins may refine a flow, for example by limiting the model context while preserving the full journal. New authority still requires an explicit host grant. Reject ambiguous contributions.
 - Agent Client Protocol (ACP): make it an optional plugin for both harnesses. Translate incoming protocol events into authorized graph inputs and observe outgoing graph events. Keep protocol handling outside the scheduler.
 - Bind durable history to its session, workspace, selected provider and model, and tool grants before replay or admission. Require explicit host adoption of populated, unbound journals. Adoption cannot change a stored binding.
