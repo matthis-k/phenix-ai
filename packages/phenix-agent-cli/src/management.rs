@@ -522,7 +522,6 @@ impl Host {
         };
         let host = chat_host(
             &instance,
-            &conversation,
             &model.protocol_id,
             &model.model_id,
             tools,

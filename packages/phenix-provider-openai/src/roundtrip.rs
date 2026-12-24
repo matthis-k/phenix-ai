@@ -279,14 +279,13 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         };
         let models = harness::Models::new().try_with_tool_contributions(
             harness::DEFAULT_MODEL_PLUGIN,
-            move |context, selected| {
+            move |_, selected| {
                 let mut codecs = Codecs::new();
                 codecs.register(phenix_provider_json::text())?;
                 let codecs = codecs.with_selected(selected)?;
                 Ok(Model::new(
                     "openai-model",
                     ModelProfile::new("openai", "fixture").capability("tools"),
-                    context.clone(),
                     move || Backend {
                         protocol: if plan {
                             super::Wire::Responses
@@ -371,12 +370,11 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
         assert_eq!(socket.read(&mut byte).unwrap(), 0);
     });
     let host = harness::compose(
-        move |context| {
+        move |_| {
             let credentials = Arc::new(MemorySecret::new(Zeroizing::new("fixture-key".into())));
             Model::new(
                 "openai-model",
                 ModelProfile::new("openai", "fixture"),
-                context.clone(),
                 move || Backend {
                     protocol: super::Wire::Chat(super::ChatCompletions::default()),
                     endpoint: endpoint.clone(),

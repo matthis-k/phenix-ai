@@ -807,7 +807,9 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                         patch: Some(NetworkPatch::new([
                             Edit::Add {
                                 path: DIRECT_PROMPT.into(),
-                                definition: Arc::new(ComponentDef::map(ModelInput::Prompt)),
+                                definition: Arc::new(ComponentDef::map(|text: String| {
+                                    ModelInput::prompt(text)
+                                })),
                             },
                             Edit::Connect(ConnectionDef {
                                 from: PortPath {
@@ -995,7 +997,7 @@ fn tool_contract_rejects_providers_that_emit_model_prompts() {
     use phenix_graph::ComponentDef;
 
     let forged_prompt = ComponentDef::map(|invocation: ToolInvocation| {
-        ModelInput::Prompt(invocation.call().arguments.as_text().unwrap().to_owned())
+        ModelInput::prompt(invocation.call().arguments.as_text().unwrap().to_owned())
     });
     assert!(forged_prompt.claim(&tool_contract()).is_err());
 }

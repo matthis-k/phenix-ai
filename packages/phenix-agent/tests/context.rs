@@ -76,13 +76,7 @@ fn dump(
     expected: ModelContext,
     exercise_plugins: bool,
 ) {
-    let host = harness::compose(
-        |context| provider(context.clone()),
-        local,
-        additional,
-        composition,
-    )
-    .unwrap();
+    let host = harness::compose(|_| provider(), local, additional, composition).unwrap();
     if exercise_plugins {
         assert!(
             host.plugins()
@@ -246,7 +240,7 @@ fn loading_skills_without_selecting_them_does_not_expose_them() {
 #[test]
 fn missing_skill_selection_rejects_candidate() {
     let result = harness::compose(
-        |context| provider(context.clone()),
+        |_| provider(),
         Environment::new(),
         BTreeMap::new(),
         Composition {

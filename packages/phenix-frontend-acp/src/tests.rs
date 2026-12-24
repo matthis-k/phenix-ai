@@ -431,7 +431,6 @@ impl phenix_agent::model::ModelBackend for Fragmented {
         &mut self,
         _: phenix_agent::ModelInput,
         _: &phenix_agent::model::ModelProfile,
-        _: &phenix_agent::model::context::ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
         use phenix_agent::model::ModelOutput;
@@ -464,11 +463,10 @@ fn streaming(
         }));
     }
     let host = harness::compose(
-        |context| {
+        |_| {
             Model::new(
                 "stream",
                 ModelProfile::new("fixture", "stream"),
-                context.clone(),
                 move || model.clone(),
             )
         },
@@ -600,7 +598,6 @@ impl phenix_agent::model::ModelBackend for FailingModel {
         &mut self,
         _: phenix_agent::ModelInput,
         _: &phenix_agent::model::ModelProfile,
-        _: &phenix_agent::model::context::ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<phenix_agent::model::ModelStream, phenix_graph::Failure> {
         Err(self.0.clone())

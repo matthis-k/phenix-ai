@@ -52,7 +52,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
     };
     let environment = if advanced { "reference" } else { "local" };
     let host = harness::compose(
-        |context| tool_roundtrip(context.clone(), environment),
+        |_| tool_roundtrip(environment),
         tools(),
         additional,
         Composition {

@@ -5,7 +5,7 @@ use phenix_agent::{
     frontend::{TurnLimitExceeded, worker::JobWorker},
     harness::{self, Composition, Environment},
     mock::MockModel,
-    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, context::ModelContext},
+    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
     tools::Tool,
 };
 use phenix_graph::Failure;
@@ -67,7 +67,6 @@ impl ModelBackend for FailAfterTool {
         &mut self,
         input: ModelInput,
         _: &ModelProfile,
-        _: &ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
         match input {
@@ -105,13 +104,10 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
             environment: environment.into(),
         };
         let host = harness::compose(
-            |context| {
-                Model::new(
-                    "model",
-                    ModelProfile::new("test", "fail"),
-                    context.clone(),
-                    move || backend.clone(),
-                )
+            |_| {
+                Model::new("model", ModelProfile::new("test", "fail"), move || {
+                    backend.clone()
+                })
             },
             local,
             additional,
@@ -159,7 +155,7 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
         );
         history.require_recovered().unwrap();
         let host = harness::compose(
-            |context| phenix_agent::model::fake::provider(history.context(context.clone())),
+            |_| phenix_agent::model::fake::provider(),
             Environment::new(),
             BTreeMap::new(),
             Composition {

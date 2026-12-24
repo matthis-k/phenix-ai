@@ -3,8 +3,8 @@
 //! I/O is synchronous. Use only trusted commands that terminate; there is
 //! no deadline or process-tree supervision in this initial transport.
 
-use super::{ModelBackend, ModelOutput, ModelProfile, ModelStream, context::ModelContext};
-use crate::ModelInput;
+use super::{ModelBackend, ModelOutput, ModelProfile, ModelStream};
+use crate::{ModelInput, TurnPrompt};
 use phenix_graph::Failure;
 use std::{
     ffi::OsString,
@@ -43,10 +43,9 @@ impl ModelBackend for CommandBackend {
         &mut self,
         input: ModelInput,
         _: &ModelProfile,
-        _: &ModelContext,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
-        let ModelInput::Prompt(prompt) = input else {
+        let ModelInput::Prompt(TurnPrompt { text: prompt, .. }) = input else {
             return Err(failure("command text model does not support tool feedback"));
         };
         if prompt.len() > self.max_prompt_bytes {

@@ -1,6 +1,6 @@
 //! Provider authoring: the selected protocol creates an ordinary Model plugin.
 //! No second runtime, credential registry or agent loop.
-use phenix_agent::model::{Model, context::ContextSource};
+use phenix_agent::model::Model;
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
@@ -297,7 +297,6 @@ pub struct ModelBuild {
     pub provider: String,
     pub model: String,
     pub authority: RequestAuthority,
-    pub context: ContextSource,
     pub codecs: Codecs,
     pub limits: Limits,
 }
@@ -908,7 +907,6 @@ impl ProviderInstance {
         plugins: &PluginSet,
         protocol: &str,
         model: &str,
-        context: impl Into<ContextSource>,
         codecs: Codecs,
         limits: Limits,
     ) -> Result<BoundModel, Failure> {
@@ -919,7 +917,6 @@ impl ProviderInstance {
                 provider: self.factory.provider.clone(),
                 model: model.into(),
                 authority: self.authority.clone(),
-                context: context.into(),
                 codecs,
                 limits,
             })
@@ -1269,7 +1266,6 @@ mod tests {
                 &plugins,
                 "fixture",
                 "model",
-                phenix_agent::model::context::ModelContext::default(),
                 Codecs::new(),
                 Limits::default(),
             )

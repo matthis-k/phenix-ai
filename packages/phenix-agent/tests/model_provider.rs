@@ -17,11 +17,10 @@ fn fixture(advanced: bool, response_limit: usize) -> phenix_kernel::host::Kernel
         BTreeMap::new()
     };
     harness::compose(
-        |context| {
+        |_| {
             Model::new(
                 "command-provider",
                 ModelProfile::new("command", "cat").capability("text"),
-                context.clone(),
                 move || backend.clone(),
             )
         },

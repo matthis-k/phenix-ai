@@ -12,8 +12,8 @@
 //! MCP server, which only forwards each call to the ordinary agent loop. The
 //! process waits there while Phenix asks for approval and runs the tool.
 use phenix_agent::{
-    ModelInput,
-    model::{Model, ModelBackend, ModelProfile, ModelStream, context::ModelContext},
+    ModelInput, TurnPrompt,
+    model::{Model, ModelBackend, ModelProfile, ModelStream},
 };
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::{
@@ -73,7 +73,6 @@ impl ModelProtocol for ClaudeCode {
         let ModelBuild {
             provider,
             model,
-            context,
             codecs,
             limits,
             ..
@@ -93,7 +92,6 @@ impl ModelProtocol for ClaudeCode {
         Ok(Model::new(
             format!("{provider}-model"),
             ModelProfile::new(provider, model),
-            context,
             move || Backend {
                 executable: executable.clone(),
                 codecs: codecs.clone(),
@@ -127,17 +125,16 @@ impl ModelBackend for Backend {
         &mut self,
         input: ModelInput,
         profile: &ModelProfile,
-        context: &ModelContext,
         cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, Failure> {
         let paused = pause(&self.paused, None);
         let session = match input {
-            ModelInput::Prompt(text) => {
+            ModelInput::Prompt(TurnPrompt { text, context }) => {
                 drop(paused);
                 Session::start(
                     &self.executable,
                     &profile.model,
-                    prompt::render(&text, context, &self.codecs)?,
+                    prompt::render(&text, &context, &self.codecs)?,
                     self.codecs.bind(&context.tools)?,
                     self.limits,
                 )?

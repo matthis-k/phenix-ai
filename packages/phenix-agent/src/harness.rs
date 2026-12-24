@@ -295,10 +295,10 @@ pub fn compose_selected(
         .or_default()
         .grants
         .extend(loop_grants(&model_offer.path, &local));
-    stages.push(
-        host.plugins()
-            .prepare_load(&agent, AgentLoop::new(local.into_keys()))?,
-    );
+    stages.push(host.plugins().prepare_load(
+        &agent,
+        AgentLoop::new(local.into_keys()).with_context(context),
+    )?);
     stages.push(model_stage);
     if !tool_placements.is_empty() {
         enabled.insert(Key::new(ROUTES, "main"));
@@ -320,8 +320,8 @@ pub fn compose_selected(
             )?,
         );
     }
-    // The model was constructed using these selections. An extension can
-    // declare additional imports but cannot silently replace that view.
+    // The loop context and model were built from these selections. An extension
+    // can declare additional imports but cannot silently replace that view.
     let selected_imports = options.imports.selections.clone();
     options.enabled_contributions = Some(enabled.clone());
     let selected_paths = options.component_placements.clone();
