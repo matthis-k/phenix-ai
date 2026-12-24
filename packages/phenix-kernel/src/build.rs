@@ -512,6 +512,25 @@ impl Kernel {
                     phenix_graph::compose::ComposeError::Network(cause) => {
                         ResolutionError::Compilation { cause }
                     }
+                    // Registration IDs are positions in the build order.
+                    phenix_graph::compose::ComposeError::Conflict {
+                        first,
+                        second,
+                        footprint,
+                    } => {
+                        let named = |id: &str| {
+                            registration_ids
+                                .iter()
+                                .find(|(_, registration)| *registration == id)
+                                .map(|(key, _)| key.clone())
+                                .expect("conflict names registered contributions")
+                        };
+                        ResolutionError::Conflict {
+                            first: named(&first),
+                            second: named(&second),
+                            footprint,
+                        }
+                    }
                     cause => ResolutionError::Composition {
                         contribution: key.clone(),
                         cause: Box::new(cause),
@@ -524,6 +543,10 @@ impl Kernel {
             .filter(|key| active.contains(&registration_ids[*key]))
             .cloned()
             .collect();
+        if options.enabled_contributions.is_some() && selected.len() != keys.len() {
+            keys.retain(|key| !selected.contains(key));
+            return Err(ResolutionError::Defeated(keys));
+        }
         let selected_owners: BTreeSet<_> = selected.iter().map(|key| key.owner.as_str()).collect();
         let execution_snapshots: Vec<_> = snapshots
             .iter()

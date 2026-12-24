@@ -907,7 +907,9 @@ pub struct BuildOptions {
     /// contribution; Some selects only these keys. Dependencies must also be
     /// selected explicitly. Selection never supplies write or resource grants.
     /// Offers and requirements of inactive contributions are unavailable.
-    /// Enabled contributions can still lose ordinary composition selection.
+    /// An explicitly selected contribution is never skipped: if a conflicting
+    /// contribution with a higher priority would defeat it, the build fails.
+    /// With None, defeated contributions are left out of the kernel.
     pub enabled_contributions: Option<BTreeSet<Key>>,
     /// Host-owned selection budget per composer update, including self-import previews.
     pub selection_limits: SelectionLimits,
@@ -979,6 +981,15 @@ pub enum ResolutionError {
         contribution: Key,
         cause: CallbackError,
     },
+    /// Two contributions write the same part of the network, and neither
+    /// depends on the other. Order them with `Contribution::after`.
+    Conflict {
+        first: Key,
+        second: Key,
+        footprint: Box<Footprint>,
+    },
+    /// Explicitly enabled contributions that composition would leave out.
+    Defeated(Vec<Key>),
     Compilation {
         cause: NetworkError,
     },
@@ -1031,6 +1042,18 @@ impl std::fmt::Display for ResolutionError {
                 contribution,
                 cause,
             } => write!(f, "composition of {contribution:?}: {cause}"),
+            Self::Conflict {
+                first,
+                second,
+                footprint,
+            } => write!(
+                f,
+                "{first:?} and {second:?} both change {footprint:?}, and neither depends on the other"
+            ),
+            Self::Defeated(keys) => write!(
+                f,
+                "enabled contributions lose to a conflicting higher priority: {keys:?}"
+            ),
             Self::Compilation { cause } => cause.fmt(f),
             Self::MissingUnit { offer, unit, .. } => {
                 write!(f, "compiled unit not found for offer {offer:?}: {unit}")
