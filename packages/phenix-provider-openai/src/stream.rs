@@ -147,6 +147,7 @@ struct Decoder {
     usage: Option<Usage>,
     responses: bool,
     reasoning: Vec<Value>,
+    items: Vec<Value>,
 }
 
 impl Decoder {
@@ -161,6 +162,7 @@ impl Decoder {
             usage: None,
             responses: false,
             reasoning: vec![],
+            items: vec![],
         }
     }
 
@@ -286,9 +288,13 @@ impl Decoder {
 
     fn response_frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
         use super::responses::{Event, event};
-        match event(data, &self.text)? {
+        match event(data, &self.text, &self.items)? {
             Event::Ignore => Ok(None),
             Event::Delta(text) => Ok(Some(text)),
+            Event::Item(item) => {
+                self.items.push(item);
+                Ok(None)
+            }
             Event::Complete {
                 call,
                 reasoning,
@@ -384,7 +390,9 @@ fn run(
             }
         }
         TransportError::Transfer if decoder.responses => problem::BROKEN.into(),
-        TransportError::ContentType => problem::unreadable("content type").into(),
+        TransportError::ContentType(received) => {
+            problem::unreadable(received.as_deref().unwrap_or("no content type")).into()
+        }
         other => Failure::external(format!("OpenAI {other}"), other),
     })?;
     decoder.finish()

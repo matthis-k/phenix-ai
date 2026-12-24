@@ -96,7 +96,7 @@ impl ModelProblem {
                 (1..=64).contains(&detail.len())
                     && detail
                         .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b" _.-[]".contains(&byte))
+                        .all(|byte| byte.is_ascii_alphanumeric() || b" _.-/+[]".contains(&byte))
             })
             .collect();
         if details.is_empty() {
