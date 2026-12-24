@@ -1,6 +1,6 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
 use crate::{
-    Limits, fail,
+    Limits, fail, problem,
     tools::{Exchange, WireCall},
 };
 use phenix_agent::model::{
@@ -367,6 +367,10 @@ fn run(
     )
     .map_err(|error| match error {
         TransportError::Consumer(failure) => failure,
+        TransportError::Status(401) => problem::SIGN_IN.into(),
+        TransportError::Status(403 | 404) => problem::NO_MODEL.into(),
+        // An API key's 429 stays a retryable upstream observation.
+        TransportError::Status(429) if decoder.responses => problem::LIMITED.into(),
         other => Failure::external(format!("OpenAI {other}"), other),
     })?;
     decoder.finish()

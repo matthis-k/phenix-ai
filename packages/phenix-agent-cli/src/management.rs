@@ -165,6 +165,29 @@ fn unconfirmed_remote_sign_out_is_an_explicit_warning() {
     assert_eq!(response["data"]["code"], "RemoteRevocationUnconfirmed");
 }
 
+#[test]
+fn account_problems_name_a_category_without_provider_text() {
+    use phenix_graph::Failure;
+    use phenix_provider_sse::Error as Transport;
+    let data = |failure: Failure| {
+        serde_json::to_value(provider_problem(&failure)).unwrap()["data"].clone()
+    };
+    let transport = |error: Transport<std::convert::Infallible>| {
+        data(Failure::external(format!("OpenAI {error}"), error))
+    };
+    let refused = transport(Transport::Status(403));
+    assert_eq!(
+        (&refused["reason"], &refused["status"]),
+        (&json!("HttpStatus"), &json!(403))
+    );
+    assert_eq!(transport(Transport::Unavailable)["reason"], "Network");
+    let other = data(Failure::application_message("secret detail"));
+    assert_eq!(other["reason"], "Response");
+    assert!(!other.to_string().contains("secret"));
+    let locked = serde_json::to_value(credential_problem(SecretError::Unavailable)).unwrap();
+    assert_eq!(locked["data"]["reason"], "CredentialStore");
+}
+
 fn denied() -> ManagementError {
     ManagementError::invalid_params().data("account not authorized by launcher")
 }
@@ -173,6 +196,52 @@ fn unavailable() -> ManagementError {
     ManagementError::invalid_params().data(json!({
         "format": "phenix.provider.error.v1", "code": "Unavailable",
     }))
+}
+
+fn sign_in_required() -> ManagementError {
+    ManagementError::invalid_params().data(json!({
+        "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+    }))
+}
+
+/// `reason` names a fixed category that a client can explain. Provider
+/// responses and credentials never appear here.
+fn unavailable_because(reason: &str, status: Option<u32>) -> ManagementError {
+    let mut data = json!({
+        "format": "phenix.provider.error.v1", "code": "Unavailable", "reason": reason,
+    });
+    if let Some(status) = status {
+        data["status"] = json!(status);
+    }
+    ManagementError::invalid_params().data(data)
+}
+
+fn credential_problem(error: SecretError) -> ManagementError {
+    match error {
+        SecretError::OAuthExchangeFailed => unavailable_because("TokenRefresh", None),
+        _ => unavailable_because("CredentialStore", None),
+    }
+}
+
+/// Explain a failed account request to the provider.
+fn provider_problem(failure: &phenix_graph::Failure) -> ManagementError {
+    use phenix_provider_sse::Error as Transport;
+    let mut error: &(dyn Error + 'static) = failure;
+    loop {
+        if let Some(transport) = error.downcast_ref::<Transport<std::convert::Infallible>>() {
+            return match transport {
+                Transport::Status(status) => unavailable_because("HttpStatus", Some(*status)),
+                Transport::Unavailable | Transport::Transfer | Transport::PartialTimeout => {
+                    unavailable_because("Network", None)
+                }
+                _ => unavailable_because("Response", None),
+            };
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return unavailable_because("Response", None),
+        }
+    }
 }
 
 /// Called only under the private launcher root lock. Persist non-secret UUID
@@ -409,16 +478,22 @@ impl Host {
 
     fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
         if let Some(browser) = &grant.browser {
-            let (enrollment, source) = browser.pin().map_err(|_| unavailable())?;
+            let (enrollment, source) = browser
+                .pin()
+                .map_err(credential_problem)?
+                .ok_or_else(sign_in_required)?;
             return Ok(Arc::new(PinnedSecret {
                 enrollment,
                 source,
                 expected: None,
             }));
         }
+        if grant.slot.lookup().map_err(credential_problem)?.is_none() {
+            return Err(sign_in_required());
+        }
         PinnedSecret::new(grant.slot.clone())
             .map(Arc::new)
-            .map_err(|_| unavailable())
+            .map_err(credential_problem)
     }
 
     fn verified_instance(
@@ -427,15 +502,21 @@ impl Host {
         source: Arc<PinnedSecret>,
     ) -> ManagementResult<ProviderInstance> {
         // Keys pin exact bytes. OAuth pins a verified enrollment across refreshes.
+        // Loading first tells a credential problem from a provider problem.
+        source.load().map_err(credential_problem)?;
         let instance = grant
             .factory
             .authorize(providers::plugins(), grant.identity.clone(), source)
             .map_err(|_| unavailable())?;
         match instance.verify_credentials(providers::plugins(), self.limits, || false) {
             Ok(CredentialVerification::Accepted) => Ok(instance),
-            _ => {
+            outcome => {
                 instance.revoke();
-                Err(unavailable())
+                Err(match outcome {
+                    Err(failure) => provider_problem(&failure),
+                    Ok(CredentialVerification::Rejected) => sign_in_required(),
+                    Ok(_) => unavailable(),
+                })
             }
         }
     }
@@ -460,6 +541,22 @@ impl Host {
         let factory =
             providers::select(&model.provider_id, &model.connection_id).ok_or_else(denied)?;
         crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
+    }
+
+    fn select(&self, selection: Value) -> ManagementResult<(Model, Access, ProviderInstance)> {
+        if selection.get("anonymous").is_none() {
+            return self.select_account(selection);
+        }
+        let model = self
+            .anonymous
+            .iter()
+            .find(|model| anonymous_offer(model) == selection)
+            .ok_or_else(denied)?;
+        Ok((
+            model.clone(),
+            Access::Anonymous,
+            self.anonymous_instance(model)?,
+        ))
     }
 
     fn select_account(
@@ -721,7 +818,7 @@ impl Management for Host {
                 for protocol in grant.factory.protocol_ids() {
                     let catalog = instance
                         .discover(providers::plugins(), protocol, self.limits, || false)
-                        .map_err(|_| unavailable())?;
+                        .map_err(|failure| provider_problem(&failure))?;
                     for model in catalog.models {
                         models.push(json!({
                             "id": model,
@@ -809,20 +906,7 @@ impl Management for Host {
         selection: Value,
     ) -> ManagementResult<Session> {
         let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
-        let (model, access, instance) = if selection.get("anonymous").is_some() {
-            let model = self
-                .anonymous
-                .iter()
-                .find(|model| anonymous_offer(model) == selection)
-                .ok_or_else(denied)?;
-            (
-                model.clone(),
-                Access::Anonymous,
-                self.anonymous_instance(model)?,
-            )
-        } else {
-            self.select_account(selection)?
-        };
+        let (model, access, instance) = self.select(selection)?;
         let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
         let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
@@ -945,6 +1029,30 @@ impl Management for Host {
             }
         };
         self.compose(id, conversation, model, instance)
+    }
+
+    fn can_switch_models(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn switch_session(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        selection: Value,
+    ) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
+        let stored = binding::edit(&registry)
+            .map_err(|_| denied())?
+            .filter(|stored| stored.binding().matches(id, cwd, self.preset()))
+            .ok_or_else(denied)?;
+        let (model, access, instance) = self.select(selection)?;
+        stored
+            .rebind(model.clone(), access)
+            .map_err(|_| unavailable())?;
+        self.compose(id, conversation, &model, instance)
     }
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {

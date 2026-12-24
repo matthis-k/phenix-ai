@@ -20,7 +20,7 @@ pub(crate) const LIMITED: ModelProblem = ModelProblem(
     "Claude Code reached a usage or rate limit. Run `claude` and enter /usage to see when it resets.",
 );
 pub(crate) const NO_MODEL: ModelProblem =
-    ModelProblem("Your Claude account cannot use this model. Start a new chat with another one.");
+    ModelProblem("Your Claude account cannot use this model. Choose another model.");
 pub(crate) const FAILED: ModelProblem =
     ModelProblem("Claude Code could not answer. Run `claude` in a terminal to see why.");
 pub(crate) const NO_TOOLS: ModelProblem = ModelProblem(

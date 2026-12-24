@@ -599,6 +599,15 @@ explicit review before the next prompt. Review never repeats the operation.
 Both presets can share an account store. Run one launcher per session root
 at a time. Listing and reopening require the original preset.
 
+### Change the model of a conversation
+
+Send `session/load` with a new model selection in the same `_meta` field that
+`session/new` uses. The capability `io.github.matthis-k.phenix-ai/modelSwitch`
+announces this. The host checks the selection as for a new chat, binds the
+journal to the new model and replays the history. The new provider receives the
+earlier conversation, including approved project reads, with the next prompt. A
+running turn is never interrupted: the request fails with "this session is busy".
+
 ### Reopen managed and Advanced conversations
 
 Use `session/list` to find conversations in the launcher's project.
@@ -613,6 +622,7 @@ this identity. Copying a project requires a new chat.
 For keyed chats the host also checks the profile and a random enrollment
 ID, verifies the key again and checks the current model catalog. Each
 successful import writes a new ID together with the key in Secret Service.
-Replacing or clearing the key prevents replay of earlier chats. Re-enter
+Replacing or clearing the key prevents replay of earlier chats until you
+choose a model for them again. Re-enter
 keys from older managed previews through `:Phenix auth`. The launcher
 refuses to adopt earlier journals without a binding.

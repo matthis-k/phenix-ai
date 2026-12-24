@@ -547,6 +547,86 @@ fn ordinary_acp_never_grants_account_management() {
 
 #[cfg(unix)]
 #[test]
+fn a_managed_session_continues_with_another_granted_model() {
+    use std::os::unix::fs::DirBuilderExt;
+    const META: &str = "io.github.matthis-k.phenix-ai";
+    let root = std::env::temp_dir().join(format!("phenix-switch-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let start = |models: &[&str]| {
+        let mut args: Vec<String> = [
+            "run",
+            "--frontend",
+            "acp",
+            "--profile",
+            "managed",
+            "--session-root",
+            root.to_str().unwrap(),
+        ]
+        .map(Into::into)
+        .into();
+        for model in models {
+            args.push("--grant-anonymous-model".into());
+            args.push(format!("ovhcloud-anonymous/api/chat-completions/{model}"));
+        }
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut client = Client::with_args(&args);
+        let (init, _) = client.request(
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        );
+        let meta = init["result"]["agentCapabilities"]["_meta"].clone();
+        assert_eq!(meta[format!("{META}/modelSwitch")], true);
+        (client, meta[format!("{META}/anonymousModels")].clone())
+    };
+    let titles = |client: &mut Client| {
+        let (listed, _) = client.request(9, "session/list", json!({"cwd": cwd}));
+        let sessions = listed["result"]["sessions"].as_array().unwrap().clone();
+        sessions
+            .iter()
+            .map(|session| session["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (mut client, offers) = start(&["one", "two"]);
+    let with = |mut request: Value, selection: &Value| {
+        request["_meta"] = json!({(format!("{META}/modelSelection")): selection});
+        request
+    };
+    let new = json!({"cwd": cwd, "mcpServers": []});
+    let (created, _) = client.request(2, "session/new", with(new, &offers[0]));
+    let id = created["result"]["sessionId"].as_str().expect("session");
+    let load = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+
+    let mut forged = offers[1].clone();
+    forged["model_id"] = json!("three");
+    let (denied, _) = client.request(3, "session/load", with(load.clone(), &forged));
+    assert!(denied.get("error").is_some(), "{denied}");
+    assert!(titles(&mut client)[0].contains("/ one"));
+
+    let (switched, _) = client.request(4, "session/load", with(load.clone(), &offers[1]));
+    assert!(switched.get("result").is_some(), "{switched}");
+    assert!(titles(&mut client)[0].contains("/ two"));
+    drop(client);
+
+    // The new binding is durable, and the old one no longer opens the session.
+    let (mut old, _) = start(&["one"]);
+    assert!(titles(&mut old).is_empty());
+    let (denied, _) = old.request(2, "session/load", load.clone());
+    assert!(denied.get("error").is_some(), "{denied}");
+    drop(old);
+    let (mut current, _) = start(&["two"]);
+    let (loaded, _) = current.request(2, "session/load", load);
+    assert!(loaded.get("result").is_some(), "{loaded}");
+    drop(current);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() {
     use std::os::unix::fs::DirBuilderExt;
     const SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
@@ -619,7 +699,9 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     let mut different = load.clone();
     different["cwd"] = json!(root);
     let mut override_model = load.clone();
-    override_model["_meta"] = new(&choice)["_meta"].clone();
+    let mut foreign = choice.clone();
+    foreign["model_id"] = json!("foreign");
+    override_model["_meta"] = new(&foreign)["_meta"].clone();
     for invalid in [different, override_model] {
         let (reply, events) = client.request(5, "session/load", invalid);
         assert!(reply.get("error").is_some() && events.is_empty(), "{reply}");

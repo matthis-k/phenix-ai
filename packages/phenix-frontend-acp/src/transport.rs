@@ -40,6 +40,8 @@ fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
 }
 
 const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
+/// `session/load` accepts a model selection for an existing session.
+const MODEL_SWITCH: &str = "io.github.matthis-k.phenix-ai/modelSwitch";
 const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
 const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
 
@@ -401,6 +403,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                             if managed_selection {
                                 meta.insert(MODEL_SELECTION.into(), true.into());
                                 if let Some(host) = management.as_ref() {
+                                    if host.can_switch_models() {
+                                        meta.insert(MODEL_SWITCH.into(), true.into());
+                                    }
                                     if let Some(advanced) = host.advanced() {
                                         meta.insert(
                                             "io.github.matthis-k.phenix-ai/advanced".into(),
@@ -493,10 +498,15 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
-                    if request
+                    let selection = request
                         .meta
                         .as_ref()
-                        .is_some_and(|meta| meta.contains_key(MODEL_SELECTION))
+                        .and_then(|meta| meta.get(MODEL_SELECTION))
+                        .cloned();
+                    if selection.is_some()
+                        && !management
+                            .as_ref()
+                            .is_some_and(|host| host.can_switch_models())
                     {
                         return Err(invalid("session/load cannot change model selection"));
                     }
@@ -504,31 +514,48 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     if existing.is_none() && at_capacity()? {
                         return Err(invalid("session limit"));
                     }
+                    // Reserve an open session before the host revokes its provider
+                    // instance or rebinds its journal. A running turn wins.
+                    let existing = match existing {
+                        Some(driver) => {
+                            let admission = driver
+                                .admit()?
+                                .ok_or_else(|| invalid("this session is busy"))?;
+                            Some((driver, admission))
+                        }
+                        None => None,
+                    };
                     let (mut session, workspace) = if let Some(host) = management.as_deref_mut() {
-                        (host.load_session(&id, &request.cwd)?, None)
+                        let session = match selection {
+                            Some(selection) => host.switch_session(&id, &request.cwd, selection),
+                            None => host.load_session(&id, &request.cwd),
+                        };
+                        (session?, None)
                     } else {
                         let workspace = workspace_key(&request.cwd)
                             .map_err(|_| invalid("workspace unavailable"))?;
-                        if let Some(driver) = existing {
+                        if let Some((driver, admission)) = existing {
                             if driver.workspace.as_deref() != Some(&workspace) {
                                 return Err(invalid("session workspace mismatch"));
                             }
-                            return Ok(Some((driver, None)));
+                            return Ok(Some((driver, admission, None)));
                         }
                         let session = make_session(SessionAction::Load, &id, &workspace)
                             .map_err(|_| invalid("session unavailable for this configuration"))?;
                         (session, Some(workspace))
                     };
                     session.echo_live_user = echo_live_user;
-                    if let Some(driver) = existing {
-                        return Ok(Some((driver, Some(Box::new(session)))));
+                    if let Some((driver, admission)) = existing {
+                        return Ok(Some((driver, admission, Some(Box::new(session)))));
                     }
                     session.replay(&id, |update| peer.send_notification(update))?;
                     install(&id, session, workspace)?;
                     Ok(None)
                 })();
                 let _ = match result {
-                    Ok(Some((driver, replacement))) => driver.replay(id, reply, peer, replacement),
+                    Ok(Some((driver, admission, replacement))) => {
+                        driver.replay(id, reply, peer, replacement, admission)
+                    }
                     Ok(None) => reply.respond_with_result(Ok(LoadSessionResponse::new())),
                     Err(error) => reply.respond_with_error(error),
                 };
