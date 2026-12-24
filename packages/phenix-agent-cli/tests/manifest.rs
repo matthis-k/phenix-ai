@@ -11,10 +11,10 @@ fn an_empty_manifest_is_valid() {
 #[test]
 fn an_entry_can_name_any_crate() {
     let code = generate(
-        r#"{"provider.x": {"provider": {"package": "out-of-tree", "entry": "out_of_tree::definition"}}}"#,
+        r#"{"x": {"plugin": {"package": "out-of-tree", "entry": "out_of_tree::definition"}}}"#,
     )
     .unwrap();
-    assert!(code.contains(r#"("provider.x", ::out_of_tree::definition)"#));
+    assert!(code.contains(r#"("x", || Ok(Box::new(::out_of_tree::definition()?)))"#));
 }
 
 #[test]
@@ -22,14 +22,14 @@ fn a_declaration_needs_no_crate() {
     let code = generate(
         r#"{"provider.x": {"provider": {
             "id": "x", "endpoint": "https://example.com/v1", "auth": {"header": "x-api-key"},
-            "protocol": {"chat-completions": {"route": "chat", "parallel_tool_calls_parameter": false}}
+            "protocol": {"chat-completions": {"route": "chat"}}
         }}}"#,
     )
     .unwrap();
     for expected in [
-        r#"single("x", Endpoint::new("https://example.com/v1")?"#,
+        r#"provider("x", "https://example.com/v1""#,
         r#"ApiKey::header("x-api-key")?"#,
-        r#"with_routes("chat", None).without_parallel_tool_calls_parameter()"#,
+        r#"("chat-completions", "{\"route\":\"chat\"}")"#,
     ] {
         assert!(code.contains(expected), "{code}");
     }
@@ -38,19 +38,19 @@ fn a_declaration_needs_no_crate() {
 #[test]
 fn malformed_plugins_are_rejected() {
     for (plugin, reason) in [
-        (r#"{}"#, "missing field `provider`"),
-        (r#"{"provider": {}, "tool": {}}"#, "unknown field `tool`"),
+        (r#"{}"#, "expected"),
+        (r#"{"tool": {}}"#, "unknown variant `tool`"),
         (r#"{"provider": {}}"#, "missing field `id`"),
         (
-            r#"{"provider": {"entry": "a::b"}}"#,
+            r#"{"plugin": {"entry": "a::b"}}"#,
             "missing field `package`",
         ),
         (
-            r#"{"provider": {"package": "a", "entry": "a::b", "id": "x"}}"#,
+            r#"{"plugin": {"package": "a", "entry": "a::b", "id": "x"}}"#,
             "unknown field `id`",
         ),
         (
-            r#"{"provider": {"package": "a", "entry": "a::b(), evil"}}"#,
+            r#"{"plugin": {"package": "a", "entry": "a::b(), evil"}}"#,
             "crate::function",
         ),
         (

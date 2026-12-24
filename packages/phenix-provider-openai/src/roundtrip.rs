@@ -291,7 +291,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                         protocol: if plan {
                             super::Wire::Responses
                         } else {
-                            super::Wire::Chat(protocol)
+                            super::Wire::Chat(protocol.clone())
                         },
                         endpoint: endpoint.clone(),
                         authorize: fixture_authorize(credentials.clone()),
