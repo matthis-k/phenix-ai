@@ -2,7 +2,7 @@
 //! bindings, typed feedback and bounded SSE transport from Chat Completions.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference>
 use super::{
-    fail,
+    fail, problem,
     tools::{Turn, WireCall},
 };
 use phenix_agent::model::status::Usage;
@@ -84,10 +84,28 @@ pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
         }
         "response.completed" => {}
         "response.failed" | "response.incomplete" | "response.cancelled" | "error" => {
-            return Err(invalid());
+            // Failed responses nest the error; `error` events carry it directly.
+            let code = [
+                &frame["response"]["error"]["code"],
+                &frame["error"]["code"],
+                &frame["code"],
+            ]
+            .into_iter()
+            .find_map(Value::as_str);
+            return Err(match code {
+                Some(
+                    "subscription_sharing_usage_limit_exceeded"
+                    | "subscription_sharing_usage_unavailable"
+                    | "insufficient_quota"
+                    | "rate_limit_exceeded",
+                ) => problem::LIMITED.into(),
+                Some("model_not_found") => problem::NO_MODEL.into(),
+                Some("context_length_exceeded") => problem::TOO_LONG.into(),
+                _ => invalid(),
+            });
         }
-        kind if kind.starts_with("response.") => return Ok(Event::Ignore),
-        _ => return Err(invalid()),
+        // Only `response.completed` ends a turn, so other events are harmless.
+        _ => return Ok(Event::Ignore),
     }
     let response = &frame["response"];
     if response["status"] != "completed" || !response["error"].is_null() {
@@ -175,5 +193,26 @@ mod tests {
         for kind in ["response.failed", "response.incomplete", "error"] {
             assert!(event(&json!({"type":kind}).to_string(), "").is_err());
         }
+        assert!(matches!(
+            event(r#"{"type":"keepalive"}"#, ""),
+            Ok(Event::Ignore)
+        ));
+    }
+
+    #[test]
+    fn known_failures_tell_the_user_what_to_do() {
+        use phenix_agent::model::ModelProblem;
+        let limit = json!({"code":"subscription_sharing_usage_limit_exceeded","message":"secret"});
+        for frame in [
+            json!({"type":"response.failed","response":{"status":"failed","error":limit}}),
+            json!({"type":"error","error":limit}),
+            json!({"type":"error","code":limit["code"]}),
+        ] {
+            let error = event(&frame.to_string(), "").err().unwrap();
+            assert_eq!(ModelProblem::from_error(&error), Some(&problem::LIMITED));
+        }
+        let unknown = json!({"type":"error","code":"secret"});
+        let error = event(&unknown.to_string(), "").err().unwrap();
+        assert!(ModelProblem::from_error(&error).is_none());
     }
 }

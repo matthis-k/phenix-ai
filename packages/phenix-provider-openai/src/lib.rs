@@ -18,6 +18,7 @@ use std::{borrow::Cow, sync::Arc};
 
 mod catalog;
 pub mod chatgpt;
+mod problem;
 mod responses;
 mod stream;
 mod tools;
