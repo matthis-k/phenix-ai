@@ -8,7 +8,7 @@ use phenix_graph::{
 };
 use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{borrow::Cow, collections::BTreeSet, sync::Arc};
 
 pub mod command;
 pub mod context;
@@ -76,12 +76,39 @@ pub enum ModelOutput {
 }
 
 /// A model failure that the user can fix, worded for them. Frontends may show
-/// it; all other failure text stays private. Static text cannot carry provider
-/// response bodies or credentials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModelProblem(pub &'static str);
+/// it; all other failure text stays private. The text is static, except for
+/// short identifiers such as an error code, so it cannot carry provider prose
+/// or credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelProblem(Cow<'static, str>);
 
 impl ModelProblem {
+    pub const fn new(message: &'static str) -> Self {
+        Self(Cow::Borrowed(message))
+    }
+
+    /// Append what identifies the failure: "message (HTTP 400, code)".
+    /// Anything that does not look like an identifier is left out.
+    pub fn detailed<'a>(message: &'static str, details: impl IntoIterator<Item = &'a str>) -> Self {
+        let details: Vec<_> = details
+            .into_iter()
+            .filter(|detail| {
+                (1..=64).contains(&detail.len())
+                    && detail
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b" _.-[]".contains(&byte))
+            })
+            .collect();
+        if details.is_empty() {
+            return Self::new(message);
+        }
+        Self(format!("{message} ({}).", details.join(", ")).into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+
     /// Recover the problem across driver and graph failure boundaries only.
     pub fn from_error<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
         while error.is::<crate::frontend::TurnFailure>() || error.is::<GraphFailure>() {
@@ -93,7 +120,7 @@ impl ModelProblem {
 
 impl std::fmt::Display for ModelProblem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(&self.0)
     }
 }
 
@@ -101,7 +128,7 @@ impl std::error::Error for ModelProblem {}
 
 impl From<ModelProblem> for GraphFailure {
     fn from(problem: ModelProblem) -> Self {
-        GraphFailure::external(problem.0, problem)
+        GraphFailure::external(problem.0.clone(), problem)
     }
 }
 

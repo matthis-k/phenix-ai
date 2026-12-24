@@ -638,7 +638,7 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
 
 #[test]
 fn acp_shows_a_model_problem_to_the_user() {
-    let model = FailingModel(ModelProblem("sign in first").into());
+    let model = FailingModel(ModelProblem::new("sign in first").into());
     let mut session = streaming(model, false, TurnLimits::default());
     let error = session
         .prompt(

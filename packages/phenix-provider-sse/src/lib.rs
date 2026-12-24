@@ -67,7 +67,11 @@ struct Transfer<C, W, E> {
     expected_type: &'static str,
     matching_type: bool,
     received_body: bool,
+    refusal: Vec<u8>,
 }
+
+/// Enough for a structured error; longer bodies are cut.
+const REFUSAL_BYTES: usize = 16 * 1024;
 
 impl<C, W, E> Handler for Transfer<C, W, E>
 where
@@ -100,7 +104,10 @@ where
             return Ok(0);
         }
         if !(200..300).contains(&self.status) {
-            return Ok(0);
+            let room = REFUSAL_BYTES - self.refusal.len();
+            let kept = bytes.len().min(room);
+            self.refusal.extend_from_slice(&bytes[..kept]);
+            return Ok(kept);
         }
         if !self.matching_type {
             self.failure = Some(Error::ContentType);
@@ -132,12 +139,21 @@ where
 /// trusted host/provider code, not model or client input. The HTTP scheme
 /// is accepted only for explicit loopback test transports by caller policy.
 /// This layer does not interpret SSE frames or retry a failed request.
+/// With [`Error::Status`], `refusal` holds the start of the response body. It is
+/// untrusted provider text: read known fields, never show or log it.
 pub fn post<E>(
     request: Request<'_>,
+    refusal: &mut Vec<u8>,
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
-    exchange(request, true, "text/event-stream", cancelled, receive)
+    exchange(
+        request,
+        Some(refusal),
+        "text/event-stream",
+        cancelled,
+        receive,
+    )
 }
 
 /// Fetch a JSON document from a trusted provider endpoint. Reuses the same
@@ -150,7 +166,7 @@ pub fn get_json(
         return Err(Error::Configuration);
     }
     let mut body = Vec::new();
-    exchange(request, false, "application/json", cancelled, |bytes| {
+    exchange(request, None, "application/json", cancelled, |bytes| {
         body.extend_from_slice(bytes);
         Ok(())
     })?;
@@ -159,7 +175,7 @@ pub fn get_json(
 
 fn exchange<E>(
     request: Request<'_>,
-    post: bool,
+    post: Option<&mut Vec<u8>>,
     expected_type: &'static str,
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
@@ -180,10 +196,11 @@ fn exchange<E>(
         expected_type,
         matching_type: false,
         received_body: false,
+        refusal: Vec::new(),
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
-        if post {
+        if post.is_some() {
             handle.post(true)?;
             handle.post_fields_copy(request.body)?;
         } else {
@@ -200,7 +217,7 @@ fn exchange<E>(
         }
         handle.progress(true)?;
         let mut headers = List::new();
-        if post {
+        if post.is_some() {
             headers.append("Content-Type: application/json")?;
         }
         headers.append(&format!("Accept: {expected_type}"))?;
@@ -221,6 +238,9 @@ fn exchange<E>(
     }
     let status = handle.get_ref().status;
     if status >= 300 {
+        if let Some(refusal) = post {
+            *refusal = std::mem::take(&mut handle.get_mut().refusal);
+        }
         return Err(Error::Status(status));
     }
     result.map_err(|error| {
@@ -311,6 +331,7 @@ mod tests {
                 timeout: Some(Duration::from_secs(1)),
                 response_bytes: Some(128),
             },
+            &mut Vec::new(),
             || true,
             |_| -> Result<(), ()> { panic!("cancelled transport invoked consumer") },
         );

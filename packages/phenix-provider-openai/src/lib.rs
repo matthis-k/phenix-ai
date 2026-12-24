@@ -257,7 +257,13 @@ impl ModelBackend for Backend {
             Wire::Chat(chat) => chat.request(&profile.model, turn, self.limits)?,
             Wire::Responses => responses::request(&profile.model, turn, self.limits)?,
         };
-        let headers = (self.authorize)()?.into_headers();
+        let headers = (self.authorize)()
+            .map_err(|error| match self.protocol {
+                Wire::Chat(_) => error,
+                // A plan token is renewed here, so this can fail at any turn.
+                Wire::Responses => problem::NO_TOKEN.into(),
+            })?
+            .into_headers();
         stream::start(
             self.endpoint.clone(),
             headers,

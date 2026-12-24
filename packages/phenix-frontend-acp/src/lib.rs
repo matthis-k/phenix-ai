@@ -269,7 +269,7 @@ impl Session {
                 if let Some(problem) = ModelProblem::from_error(error.as_ref()) {
                     return acp::Error::internal_error().data(serde_json::json!({
                         "format": "phenix.basic.error.v1", "code": "ModelFailed",
-                        "message": problem.0,
+                        "message": problem.message(),
                     }));
                 }
                 match TurnLimitExceeded::from_error(error.as_ref()) {
