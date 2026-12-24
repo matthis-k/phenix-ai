@@ -15,8 +15,15 @@ pub(crate) const NOT_ELIGIBLE: ModelProblem = ModelProblem::new(
 );
 pub(crate) const NO_MODEL: ModelProblem =
     ModelProblem::new("This account cannot use this model. Choose another model.");
-pub(crate) const LIMITED: ModelProblem = ModelProblem::new(
-    "This account reached its usage limit. Choose another model or account, or wait until it resets.",
+// An app-specific limit has the same code, so do not claim that the plan is
+// empty or say when it resets.
+pub(crate) const PLAN_LIMIT: ModelProblem = ModelProblem::new(
+    "ChatGPT reports a usage limit. It can apply to Phenix alone. See https://chatgpt.com/settings/usage",
+);
+const NO_CREDIT: ModelProblem =
+    ModelProblem::new("OpenAI reports that this account has no quota left (insufficient_quota).");
+const TOO_FAST: ModelProblem = ModelProblem::new(
+    "OpenAI reports too many requests (rate_limit_exceeded). Wait a minute, then send again.",
 );
 pub(crate) const RETRY: ModelProblem =
     ModelProblem::new("The provider could not answer right now. Send again in a moment.");
@@ -25,9 +32,9 @@ pub(crate) const TOO_LONG: ModelProblem =
 
 fn known(code: &str) -> Option<ModelProblem> {
     Some(match code {
-        "subscription_sharing_usage_limit_exceeded"
-        | "insufficient_quota"
-        | "rate_limit_exceeded" => LIMITED,
+        "subscription_sharing_usage_limit_exceeded" => PLAN_LIMIT,
+        "insufficient_quota" => NO_CREDIT,
+        "rate_limit_exceeded" => TOO_FAST,
         "subscription_sharing_usage_unavailable"
         | "subscription_sharing_user_unavailable"
         | "server_error" => RETRY,
@@ -58,8 +65,8 @@ pub(crate) fn refused(status: u32, body: &[u8], plan: bool) -> Option<ModelProbl
     match status {
         401 => Some(SIGN_IN),
         404 => Some(NO_MODEL),
-        429 if plan => Some(LIMITED),
-        429 | 500.. => None,
+        429 if !plan => None,
+        500.. => None,
         _ => Some(ModelProblem::detailed(
             "The provider refused the request",
             std::iter::once(format!("HTTP {status}").as_str()).chain(details(error)),
@@ -111,7 +118,11 @@ mod tests {
             "The provider refused the request (HTTP 400)."
         );
         let limit = r#"{"error":{"code":"insufficient_quota"}}"#;
-        assert_eq!(refused(429, limit.as_bytes(), true), Some(LIMITED));
+        assert_eq!(refused(429, limit.as_bytes(), true), Some(NO_CREDIT));
+        assert_eq!(
+            shown(429, "", true).unwrap(),
+            "The provider refused the request (HTTP 429)."
+        );
         // API-key outages stay upstream observations.
         assert_eq!(refused(429, limit.as_bytes(), false), None);
         assert_eq!(refused(503, b"", true), None);

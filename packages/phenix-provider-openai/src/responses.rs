@@ -223,7 +223,7 @@ mod tests {
             json!({"type":"error","code":limit["code"]}),
         ] {
             let error = event(&frame.to_string(), "", &[]).err().unwrap();
-            assert_eq!(ModelProblem::from_error(&error), Some(&problem::LIMITED));
+            assert_eq!(ModelProblem::from_error(&error), Some(&problem::PLAN_LIMIT));
         }
         let unknown = json!({"type":"response.failed","response":{"error":{"code":"odd_code","message":"secret prose"}}});
         let error = event(&unknown.to_string(), "", &[]).err().unwrap();
