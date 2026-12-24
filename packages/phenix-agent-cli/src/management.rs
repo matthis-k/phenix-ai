@@ -175,6 +175,52 @@ fn unavailable() -> ManagementError {
     }))
 }
 
+fn sign_in_required() -> ManagementError {
+    ManagementError::invalid_params().data(json!({
+        "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+    }))
+}
+
+/// `reason` names a fixed category that a client can explain. Provider
+/// responses and credentials never appear here.
+fn unavailable_because(reason: &str, status: Option<u32>) -> ManagementError {
+    let mut data = json!({
+        "format": "phenix.provider.error.v1", "code": "Unavailable", "reason": reason,
+    });
+    if let Some(status) = status {
+        data["status"] = json!(status);
+    }
+    ManagementError::invalid_params().data(data)
+}
+
+fn credential_problem(error: SecretError) -> ManagementError {
+    match error {
+        SecretError::OAuthExchangeFailed => unavailable_because("TokenRefresh", None),
+        _ => unavailable_because("CredentialStore", None),
+    }
+}
+
+/// Explain a failed account request to the provider.
+fn provider_problem(failure: &phenix_graph::Failure) -> ManagementError {
+    use phenix_provider_sse::Error as Transport;
+    let mut error: &(dyn Error + 'static) = failure;
+    loop {
+        if let Some(transport) = error.downcast_ref::<Transport<std::convert::Infallible>>() {
+            return match transport {
+                Transport::Status(status) => unavailable_because("HttpStatus", Some(*status)),
+                Transport::Unavailable | Transport::Transfer | Transport::PartialTimeout => {
+                    unavailable_because("Network", None)
+                }
+                _ => unavailable_because("Response", None),
+            };
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return unavailable_because("Response", None),
+        }
+    }
+}
+
 /// Called only under the private launcher root lock. Persist non-secret UUID
 /// metadata; secrets belong in the granted credential store.
 #[cfg(unix)]
@@ -409,16 +455,22 @@ impl Host {
 
     fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
         if let Some(browser) = &grant.browser {
-            let (enrollment, source) = browser.pin().map_err(|_| unavailable())?;
+            let (enrollment, source) = browser
+                .pin()
+                .map_err(credential_problem)?
+                .ok_or_else(sign_in_required)?;
             return Ok(Arc::new(PinnedSecret {
                 enrollment,
                 source,
                 expected: None,
             }));
         }
+        if grant.slot.lookup().map_err(credential_problem)?.is_none() {
+            return Err(sign_in_required());
+        }
         PinnedSecret::new(grant.slot.clone())
             .map(Arc::new)
-            .map_err(|_| unavailable())
+            .map_err(credential_problem)
     }
 
     fn verified_instance(
@@ -427,15 +479,21 @@ impl Host {
         source: Arc<PinnedSecret>,
     ) -> ManagementResult<ProviderInstance> {
         // Keys pin exact bytes. OAuth pins a verified enrollment across refreshes.
+        // Loading first tells a credential problem from a provider problem.
+        source.load().map_err(credential_problem)?;
         let instance = grant
             .factory
             .authorize(providers::plugins(), grant.identity.clone(), source)
             .map_err(|_| unavailable())?;
         match instance.verify_credentials(providers::plugins(), self.limits, || false) {
             Ok(CredentialVerification::Accepted) => Ok(instance),
-            _ => {
+            outcome => {
                 instance.revoke();
-                Err(unavailable())
+                Err(match outcome {
+                    Err(failure) => provider_problem(&failure),
+                    Ok(CredentialVerification::Rejected) => sign_in_required(),
+                    Ok(_) => unavailable(),
+                })
             }
         }
     }
@@ -721,7 +779,7 @@ impl Management for Host {
                 for protocol in grant.factory.protocol_ids() {
                     let catalog = instance
                         .discover(providers::plugins(), protocol, self.limits, || false)
-                        .map_err(|_| unavailable())?;
+                        .map_err(|failure| provider_problem(&failure))?;
                     for model in catalog.models {
                         models.push(json!({
                             "id": model,

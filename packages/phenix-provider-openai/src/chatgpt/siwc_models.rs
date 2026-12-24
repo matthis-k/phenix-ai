@@ -4,8 +4,9 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-const MAX_CATALOG_BYTES: usize = 256 * 1024;
-const MAX_MODELS: usize = 256;
+// Entries carry complete model instructions, so a real catalog is large.
+const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MODELS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatGptModel {
@@ -17,8 +18,6 @@ pub struct ChatGptModel {
 pub enum CatalogError {
     TooLarge,
     InvalidShape,
-    InvalidModel,
-    DuplicateModel,
 }
 
 fn valid_slug(slug: &str) -> bool {
@@ -47,35 +46,27 @@ pub fn parse_chatgpt_models(body: &[u8]) -> Result<Vec<ChatGptModel>, CatalogErr
     if models.len() > MAX_MODELS {
         return Err(CatalogError::TooLarge);
     }
+    // One entry this client cannot use must not hide the other models or
+    // turn a valid sign-in into a failed one.
     let mut result = Vec::new();
     let mut ids = BTreeSet::new();
     for entry in models {
-        let slug = entry
-            .get("slug")
-            .and_then(Value::as_str)
-            .ok_or(CatalogError::InvalidModel)?;
-        let label = entry
-            .get("display_name")
-            .and_then(Value::as_str)
-            .ok_or(CatalogError::InvalidModel)?;
-        let visibility = entry
-            .get("visibility")
-            .and_then(Value::as_str)
-            .ok_or(CatalogError::InvalidModel)?;
-        if !valid_slug(slug) || !valid_display_name(label) {
-            return Err(CatalogError::InvalidModel);
-        }
-        if !ids.insert(slug) {
-            return Err(CatalogError::DuplicateModel);
-        }
+        let field = |name| entry.get(name).and_then(Value::as_str);
         // New/undocumented visibility values are never selectable.
-        // An unknown hidden tier should not suppress unrelated listed models.
-        if visibility == "list" {
-            result.push(ChatGptModel {
-                slug: slug.to_owned(),
-                display_name: label.to_owned(),
-            });
+        if field("visibility") != Some("list") {
+            continue;
         }
+        let Some(slug) = field("slug").filter(|slug| valid_slug(slug)) else {
+            continue;
+        };
+        if !ids.insert(slug) {
+            continue;
+        }
+        let label = field("display_name").filter(|label| valid_display_name(label));
+        result.push(ChatGptModel {
+            slug: slug.to_owned(),
+            display_name: label.unwrap_or(slug).to_owned(),
+        });
     }
     Ok(result)
 }
@@ -115,16 +106,47 @@ mod tests {
     }
 
     #[test]
-    fn invalid_and_duplicate_models_fail_closed() {
-        for body in [
-            br#"{"models":[{"slug":"ok","display_name":"First","visibility":"list"},{"slug":"ok","display_name":"Second","visibility":"list"}]}"#.as_slice(),
-            br#"{"models":[{"slug":"","display_name":"Missing","visibility":"list"}]}"#,
-            br#"{"models":[{"slug":"bad\nslug","display_name":"Wrong","visibility":"list"}]}"#,
-            br#"{"models":[{"slug":"ok","display_name":"","visibility":"list"}]}"#,
-            br#"{"models":"not-an-array"}"#,
-            br#"not-json"#,
-        ] {
-            assert!(parse_chatgpt_models(body).is_err(), "{body:?}");
+    fn unusable_entries_do_not_hide_other_models() {
+        let response = br#"{"models":[
+          {"slug":"ok","display_name":"First","visibility":"list"},
+          {"slug":"ok","display_name":"Second","visibility":"list"},
+          {"slug":"","display_name":"Missing","visibility":"list"},
+          {"slug":"bad\nslug","display_name":"Wrong","visibility":"list"},
+          {"slug":"no-visibility","display_name":"Unknown"},
+          {"slug":"hidden-without-name","visibility":"hide"},
+          {"slug":"unnamed","visibility":"list"}
+        ]}"#;
+        let models: Vec<_> = parse_chatgpt_models(response)
+            .unwrap()
+            .into_iter()
+            .map(|model| (model.slug, model.display_name))
+            .collect();
+        assert_eq!(
+            models,
+            vec![
+                ("ok".into(), "First".into()),
+                ("unnamed".into(), "unnamed".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn catalogs_with_model_instructions_are_accepted() {
+        let instructions = "x".repeat(20 * 1024);
+        let models: Vec<_> = (0..40)
+            .map(|index| {
+                serde_json::json!({"slug": format!("model-{index}"), "display_name": "Model",
+                    "visibility": "list", "base_instructions": instructions})
+            })
+            .collect();
+        let body = serde_json::to_vec(&serde_json::json!({ "models": models })).unwrap();
+        assert_eq!(parse_chatgpt_models(&body).unwrap().len(), 40);
+    }
+
+    #[test]
+    fn invalid_catalogs_fail_closed() {
+        for body in [br#"{"models":"not-an-array"}"#.as_slice(), br#"not-json"#] {
+            assert_eq!(parse_chatgpt_models(body), Err(CatalogError::InvalidShape));
         }
         assert_eq!(
             parse_chatgpt_models(&vec![b' '; MAX_CATALOG_BYTES + 1]),

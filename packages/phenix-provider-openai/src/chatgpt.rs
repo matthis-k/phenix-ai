@@ -116,11 +116,18 @@ impl Account {
         Ok((pending, url))
     }
 
-    pub fn pin(&self) -> Result<(Uuid, Arc<dyn SecretSource>), SecretError> {
+    /// `None` means that nobody is signed in, as opposed to a store that
+    /// cannot be read.
+    pub fn pin(&self) -> Result<Option<(Uuid, Arc<dyn SecretSource>)>, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
-        let record = self.read()?.ok_or(Unavailable)?;
-        let enrollment = record.login.ok_or(Unavailable)?.enrollment;
-        Ok((
+        let Some(record) = self.read()? else {
+            return Ok(None);
+        };
+        let Some(login) = record.login else {
+            return Ok(None);
+        };
+        let enrollment = login.enrollment;
+        Ok(Some((
             enrollment,
             Arc::new(Access {
                 account: self.clone(),
@@ -128,7 +135,7 @@ impl Account {
                 client: record.client,
                 subject: record.subject.ok_or(Unavailable)?,
             }),
-        ))
+        )))
     }
 
     /// Always clear local tokens, retaining just the registration for reauthorization.
@@ -348,7 +355,7 @@ mod tests {
             login: None,
         };
         account.write(&registration()).unwrap();
-        assert!(account.pin().is_err());
+        assert!(account.pin().unwrap().is_none());
         assert!(
             account
                 .enroll(
@@ -366,11 +373,11 @@ mod tests {
                 .enroll(registration(), NONCE, no_scope, KEYS)
                 .is_err()
         );
-        assert!(account.pin().is_err());
+        assert!(account.pin().unwrap().is_none());
         account
             .enroll(registration(), NONCE, envelope(), KEYS)
             .unwrap();
-        let (id, source) = account.pin().unwrap();
+        let (id, source) = account.pin().unwrap().unwrap();
         assert_eq!(source.load().unwrap().as_str(), "access-fixture");
         let (pending, url) = account.begin().unwrap();
         assert!(url.contains("client_id=issued-id") && !url.contains("agent_name_hint"));
@@ -379,11 +386,11 @@ mod tests {
         let mut wrong = registration();
         wrong.subject = Some("different-subject".into());
         assert!(account.enroll(wrong, NONCE, envelope(), KEYS).is_err());
-        assert_eq!(account.pin().unwrap().0, id);
+        assert_eq!(account.pin().unwrap().unwrap().0, id);
         account
             .enroll(registration(), NONCE, envelope(), KEYS)
             .unwrap();
-        assert_ne!(account.pin().unwrap().0, id);
+        assert_ne!(account.pin().unwrap().unwrap().0, id);
         assert!(source.load().is_err());
         assert!(Account::new(slot.clone(), Uuid::new_v4()).pin().is_err());
         slot.clear().unwrap();
