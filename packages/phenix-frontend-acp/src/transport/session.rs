@@ -18,7 +18,7 @@ use std::{
 
 type Pending = Arc<Mutex<Option<Arc<AtomicBool>>>>;
 
-struct Admission {
+pub(super) struct Admission {
     pending: Pending,
     cancelled: Arc<AtomicBool>,
 }
@@ -114,7 +114,8 @@ impl SessionDriver {
         ))
     }
 
-    fn admit(&self) -> acp::Result<Option<Admission>> {
+    /// Reserve the session. `None` means that a turn or replay is running.
+    pub fn admit(&self) -> acp::Result<Option<Admission>> {
         let mut slot = self
             .pending
             .lock()
@@ -159,10 +160,8 @@ impl SessionDriver {
         reply: Responder<LoadSessionResponse>,
         peer: Peer,
         replacement: Option<Box<Session>>,
+        admission: Admission,
     ) -> acp::Result<()> {
-        let Some(admission) = self.admit()? else {
-            return reply.respond_with_error(invalid("this session is busy"));
-        };
         self.send(Work::Replay {
             id,
             reply,

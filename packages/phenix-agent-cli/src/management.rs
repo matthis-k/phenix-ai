@@ -165,6 +165,29 @@ fn unconfirmed_remote_sign_out_is_an_explicit_warning() {
     assert_eq!(response["data"]["code"], "RemoteRevocationUnconfirmed");
 }
 
+#[test]
+fn account_problems_name_a_category_without_provider_text() {
+    use phenix_graph::Failure;
+    use phenix_provider_sse::Error as Transport;
+    let data = |failure: Failure| {
+        serde_json::to_value(provider_problem(&failure)).unwrap()["data"].clone()
+    };
+    let transport = |error: Transport<std::convert::Infallible>| {
+        data(Failure::external(format!("OpenAI {error}"), error))
+    };
+    let refused = transport(Transport::Status(403));
+    assert_eq!(
+        (&refused["reason"], &refused["status"]),
+        (&json!("HttpStatus"), &json!(403))
+    );
+    assert_eq!(transport(Transport::Unavailable)["reason"], "Network");
+    let other = data(Failure::application_message("secret detail"));
+    assert_eq!(other["reason"], "Response");
+    assert!(!other.to_string().contains("secret"));
+    let locked = serde_json::to_value(credential_problem(SecretError::Unavailable)).unwrap();
+    assert_eq!(locked["data"]["reason"], "CredentialStore");
+}
+
 fn denied() -> ManagementError {
     ManagementError::invalid_params().data("account not authorized by launcher")
 }
@@ -520,6 +543,22 @@ impl Host {
         crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
     }
 
+    fn select(&self, selection: Value) -> ManagementResult<(Model, Access, ProviderInstance)> {
+        if selection.get("anonymous").is_none() {
+            return self.select_account(selection);
+        }
+        let model = self
+            .anonymous
+            .iter()
+            .find(|model| anonymous_offer(model) == selection)
+            .ok_or_else(denied)?;
+        Ok((
+            model.clone(),
+            Access::Anonymous,
+            self.anonymous_instance(model)?,
+        ))
+    }
+
     fn select_account(
         &self,
         mut selection: Value,
@@ -867,20 +906,7 @@ impl Management for Host {
         selection: Value,
     ) -> ManagementResult<Session> {
         let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
-        let (model, access, instance) = if selection.get("anonymous").is_some() {
-            let model = self
-                .anonymous
-                .iter()
-                .find(|model| anonymous_offer(model) == selection)
-                .ok_or_else(denied)?;
-            (
-                model.clone(),
-                Access::Anonymous,
-                self.anonymous_instance(model)?,
-            )
-        } else {
-            self.select_account(selection)?
-        };
+        let (model, access, instance) = self.select(selection)?;
         let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
         let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
@@ -1003,6 +1029,30 @@ impl Management for Host {
             }
         };
         self.compose(id, conversation, model, instance)
+    }
+
+    fn can_switch_models(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn switch_session(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        selection: Value,
+    ) -> ManagementResult<Session> {
+        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
+        let stored = binding::edit(&registry)
+            .map_err(|_| denied())?
+            .filter(|stored| stored.binding().matches(id, cwd, self.preset()))
+            .ok_or_else(denied)?;
+        let (model, access, instance) = self.select(selection)?;
+        stored
+            .rebind(model.clone(), access)
+            .map_err(|_| unavailable())?;
+        self.compose(id, conversation, &model, instance)
     }
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {

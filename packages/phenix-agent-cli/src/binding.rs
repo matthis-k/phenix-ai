@@ -1,7 +1,9 @@
 //! A managed journal carries its non-secret binding in the same SQLite store.
 //! Only the launcher has a grant to read or create this record. The agent
 //! gets the independent conversation dataset and cannot change the binding.
-use phenix_storage::{Address, Codec, Error, Grant, Operation, Registry, Result, Schema, Scope};
+use phenix_storage::{
+    Address, Codec, Error, Grant, Operation, Registry, Result, Revisioned, Schema, Scope,
+};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 use uuid::Uuid;
@@ -115,21 +117,61 @@ impl Codec for BindingCodec {
 
 fn dataset(
     registry: &Registry,
-    operation: Operation,
+    operations: impl IntoIterator<Item = Operation>,
 ) -> Result<(phenix_storage::Session, Address)> {
     let address = Address::parse("store://conversation/managed")?;
     registry.register(&address, BindingCodec.schema())?;
-    let session = registry.session([Grant::new(Scope::Dataset(address.clone()), [operation])]);
+    let session = registry.session([Grant::new(Scope::Dataset(address.clone()), operations)]);
     Ok((session, address))
 }
 
 pub fn read(registry: &Registry) -> Result<Option<Binding>> {
-    let (session, address) = dataset(registry, Operation::Read)?;
+    let (session, address) = dataset(registry, [Operation::Read])?;
     session.get(&address, "binding", &BindingCodec)
 }
 
 pub fn create(registry: &Registry, binding: &Binding) -> Result<()> {
-    let (session, address) = dataset(registry, Operation::Write)?;
+    let (session, address) = dataset(registry, [Operation::Write])?;
     session.compare_exchange(&address, "binding", None, binding, &BindingCodec)?;
     Ok(())
+}
+
+/// A stored binding that the launcher may point at another model.
+pub struct Editable {
+    session: phenix_storage::Session,
+    address: Address,
+    current: Revisioned<Binding>,
+}
+
+pub fn edit(registry: &Registry) -> Result<Option<Editable>> {
+    let (session, address) = dataset(registry, [Operation::Read, Operation::Write])?;
+    let current = session.get_revisioned(&address, "binding", &BindingCodec)?;
+    Ok(current.map(|current| Editable {
+        session,
+        address,
+        current,
+    }))
+}
+
+impl Editable {
+    pub fn binding(&self) -> &Binding {
+        &self.current.value
+    }
+
+    /// A concurrent change is a conflict.
+    pub fn rebind(self, model: Model, access: Access) -> Result<()> {
+        let binding = Binding {
+            model,
+            access,
+            ..self.current.value
+        };
+        self.session.compare_exchange(
+            &self.address,
+            "binding",
+            Some(&self.current.revision),
+            &binding,
+            &BindingCodec,
+        )?;
+        Ok(())
+    }
 }

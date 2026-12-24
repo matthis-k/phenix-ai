@@ -56,6 +56,9 @@ fn now() -> Result<u64, SecretError> {
         .as_secs())
 }
 
+/// One verified enrollment and read access to its current token.
+pub type Pin = (Uuid, Arc<dyn SecretSource>);
+
 /// Share this coordinator between every model and catalog in one account.
 /// The launcher holds its private account registry lock for the whole process.
 #[derive(Clone)]
@@ -118,7 +121,7 @@ impl Account {
 
     /// `None` means that nobody is signed in, as opposed to a store that
     /// cannot be read.
-    pub fn pin(&self) -> Result<Option<(Uuid, Arc<dyn SecretSource>)>, SecretError> {
+    pub fn pin(&self) -> Result<Option<Pin>, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let Some(record) = self.read()? else {
             return Ok(None);

@@ -102,6 +102,22 @@ pub trait Management {
         Err(acp::Error::method_not_found())
     }
 
+    fn can_switch_models(&self) -> bool {
+        false
+    }
+
+    /// Continue a session with another explicitly selected model. The host
+    /// validates the selection as for a new session and rebinds the journal.
+    /// The new provider receives the earlier conversation.
+    fn switch_session(
+        &mut self,
+        _id: &str,
+        _cwd: &Path,
+        _selection: Value,
+    ) -> acp::Result<super::Session> {
+        Err(acp::Error::method_not_found())
+    }
+
     /// A managed session is composed only after the host validates an
     /// explicit selection. The wire metadata is a selector, not authority.
     fn create_session(
