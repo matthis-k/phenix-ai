@@ -581,6 +581,7 @@ fn a_managed_session_continues_with_another_granted_model() {
         );
         let meta = init["result"]["agentCapabilities"]["_meta"].clone();
         assert_eq!(meta[format!("{META}/modelSwitch")], true);
+        assert_eq!(meta[format!("{META}/usageReports")], true);
         (client, meta[format!("{META}/anonymousModels")].clone())
     };
     let titles = |client: &mut Client| {
@@ -610,6 +611,13 @@ fn a_managed_session_continues_with_another_granted_model() {
     let (switched, _) = client.request(4, "session/load", with(load.clone(), &offers[1]));
     assert!(switched.get("result").is_some(), "{switched}");
     assert!(titles(&mut client)[0].contains("/ two"));
+
+    // This provider did not opt in, so its usage is unknown rather than zero.
+    let (usage, _) = client.request(5, "_phenix/session/usage", json!({"session_id": id}));
+    let unknown = json!({"reported": false, "observed_at": null, "windows": []});
+    assert_eq!(usage["result"], unknown, "{usage}");
+    let (denied, _) = client.request(6, "_phenix/session/usage", json!({"session_id": "s-0"}));
+    assert!(denied.get("error").is_some(), "{denied}");
     drop(client);
 
     // The new binding is durable, and the old one no longer opens the session.

@@ -131,6 +131,7 @@ pub fn descriptions() -> Result<serde_json::Value, Failure> {
                     "protocols": factory.protocol_ids().collect::<Vec<_>>(),
                     "requires_credential": factory.requires_credential(),
                     "supports_credential_verification": factory.supports_credential_verification(),
+                    "reports_usage": factory.reports_usage(),
                 }));
             }
             providers.push(serde_json::json!({
@@ -184,6 +185,11 @@ mod tests {
         let plan = select("openai", "chatgpt").unwrap();
         assert!(plan.supports_credential_verification());
         assert_eq!(plan.protocol_ids().collect::<Vec<_>>(), vec!["responses"]);
+        // Usage reports are opt-in. ChatGPT documents no way to read them.
+        assert_eq!(connection("openrouter")["reports_usage"], true);
+        assert_eq!(connection("claude-code")["reports_usage"], true);
+        assert_eq!(connection("openai")["reports_usage"], false);
+        assert!(!plan.reports_usage());
         assert_eq!(
             connection("openai")["protocols"],
             serde_json::json!(["chat-completions"])

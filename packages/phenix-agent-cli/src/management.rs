@@ -6,9 +6,12 @@ use crate::{
     chat_host, credentials, open_history, providers, session_database,
 };
 use credentials::AccountStore;
+use phenix_agent::model::status::ProviderStatus;
 use phenix_agent::{frontend::TurnLimits, harness::Composition};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
-use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
+use phenix_frontend_acp::{
+    AccountSelector, Management, ManagementError, ManagementResult, UsageQuery,
+};
 use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
@@ -186,6 +189,26 @@ fn account_problems_name_a_category_without_provider_text() {
     assert!(!other.to_string().contains("secret"));
     let locked = serde_json::to_value(credential_problem(SecretError::Unavailable)).unwrap();
     assert_eq!(locked["data"]["reason"], "CredentialStore");
+}
+
+/// Unknown values are null. `reported` tells an account without limits from a
+/// provider that does not report usage.
+fn usage_report(status: Option<ProviderStatus>) -> Value {
+    let Some(status) = status else {
+        return json!({"reported": false, "observed_at": null, "windows": []});
+    };
+    let windows: Vec<_> = status
+        .windows
+        .iter()
+        .map(|window| {
+            json!({
+                "id": window.id, "label": window.label, "scope": window.scope,
+                "model": window.model, "unit": window.unit, "limit": window.limit,
+                "remaining": window.remaining, "resets_at": window.resets_at,
+            })
+        })
+        .collect();
+    json!({"reported": true, "observed_at": status.observed_at, "windows": windows})
 }
 
 fn denied() -> ManagementError {
@@ -1029,6 +1052,21 @@ impl Management for Host {
             }
         };
         self.compose(id, conversation, model, instance)
+    }
+
+    fn can_report_usage(&self) -> bool {
+        self.sessions.is_some()
+    }
+
+    fn session_usage(&self, id: &str) -> ManagementResult<UsageQuery> {
+        let instance = self.instances.get(id).ok_or_else(denied)?.clone();
+        let limits = self.limits;
+        Ok(Box::new(move || {
+            instance
+                .usage(providers::plugins(), limits, || false)
+                .map(usage_report)
+                .map_err(|failure| provider_problem(&failure))
+        }))
     }
 
     fn can_switch_models(&self) -> bool {

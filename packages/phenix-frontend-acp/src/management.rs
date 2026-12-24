@@ -28,6 +28,10 @@ impl AccountSelector {
     }
 }
 
+/// A prepared provider request. It runs apart from the host, so that a slow
+/// provider does not hold up other management requests.
+pub type UsageQuery = Box<dyn FnOnce() -> acp::Result<Value> + Send>;
+
 /// A host implements only operations it explicitly authorizes.
 /// Responses and errors must never expose credentials or provider bodies.
 pub trait Management {
@@ -102,6 +106,15 @@ pub trait Management {
         Err(acp::Error::method_not_found())
     }
 
+    fn can_report_usage(&self) -> bool {
+        false
+    }
+
+    /// Prepare a usage report for the account bound to a live session.
+    fn session_usage(&self, _id: &str) -> acp::Result<UsageQuery> {
+        Err(acp::Error::method_not_found())
+    }
+
     fn can_switch_models(&self) -> bool {
         false
     }
@@ -156,6 +169,13 @@ pub(crate) struct ProviderModels {
     profile_id: String,
     cursor: Option<String>,
     limit: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/session/usage", response = Value)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionUsage {
+    pub(crate) session_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]

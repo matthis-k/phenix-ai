@@ -638,23 +638,26 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
 
 #[test]
 fn acp_shows_a_model_problem_to_the_user() {
-    let model = FailingModel(ModelProblem::new("sign in first").into());
-    let mut session = streaming(model, false, TurnLimits::default());
-    let error = session
-        .prompt(
-            prompt(),
-            &mut JobWorker::new().unwrap(),
-            || false,
-            |_, _| false,
-            |_| Ok(()),
-        )
-        .unwrap_err();
-    assert_eq!(
-        error.data.unwrap(),
-        serde_json::json!({
-            "format": "phenix.basic.error.v1", "code": "ModelFailed", "message": "sign in first",
-        })
-    );
+    let shown = |problem: ModelProblem| {
+        let mut session = streaming(FailingModel(problem.into()), false, TurnLimits::default());
+        let error = session
+            .prompt(
+                prompt(),
+                &mut JobWorker::new().unwrap(),
+                || false,
+                |_, _| false,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        error.data.unwrap()
+    };
+    let mut expected = serde_json::json!({
+        "format": "phenix.basic.error.v1", "code": "ModelFailed", "message": "sign in first",
+    });
+    assert_eq!(shown(ModelProblem::new("sign in first")), expected);
+    expected["message"] = "limit".into();
+    expected["usage_limit"] = true.into();
+    assert_eq!(shown(ModelProblem::usage_limit("limit")), expected);
 }
 
 #[test]

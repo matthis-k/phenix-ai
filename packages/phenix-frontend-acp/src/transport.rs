@@ -42,6 +42,8 @@ fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
 const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
 /// `session/load` accepts a model selection for an existing session.
 const MODEL_SWITCH: &str = "io.github.matthis-k.phenix-ai/modelSwitch";
+/// `_phenix/session/usage` reports the limits of a session's account.
+const USAGE_REPORTS: &str = "io.github.matthis-k.phenix-ai/usageReports";
 const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
 const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
 
@@ -51,6 +53,7 @@ enum Command {
     List(ListSessionsRequest, Responder<ListSessionsResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
     Manage(management::Request, Responder<serde_json::Value>),
+    Usage(management::SessionUsage, Responder<serde_json::Value>),
 }
 
 impl Command {
@@ -60,7 +63,7 @@ impl Command {
             Self::New(_, reply) => reply.respond_with_error(error),
             Self::List(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply, _) => reply.respond_with_error(error),
-            Self::Manage(_, reply) => reply.respond_with_error(error),
+            Self::Manage(_, reply) | Self::Usage(_, reply) => reply.respond_with_error(error),
         }
     }
 }
@@ -195,6 +198,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
     let auth_poll = tx.clone();
     let auth_cancel = tx.clone();
     let models = tx.clone();
+    let usage = tx.clone();
     let capabilities = tx.clone();
     let import = tx.clone();
     let revoke = tx.clone();
@@ -279,6 +283,12 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     &models,
                     Command::Manage(management::Request::Models(request), reply),
                 )
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: management::SessionUsage, reply, _peer| {
+                submit(&usage, Command::Usage(request, reply))
             },
             acp::on_receive_request!(),
         )
@@ -405,6 +415,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                                 if let Some(host) = management.as_ref() {
                                     if host.can_switch_models() {
                                         meta.insert(MODEL_SWITCH.into(), true.into());
+                                    }
+                                    if host.can_report_usage() {
+                                        meta.insert(USAGE_REPORTS.into(), true.into());
                                     }
                                     if let Some(advanced) = host.advanced() {
                                         meta.insert(
@@ -559,6 +572,25 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                     Ok(None) => reply.respond_with_result(Ok(LoadSessionResponse::new())),
                     Err(error) => reply.respond_with_error(error),
                 };
+            }
+            Command::Usage(request, reply) => {
+                let query = if !initialized {
+                    Err(invalid("initialize required"))
+                } else if let Some(host) = management.as_deref_mut() {
+                    host.session_usage(&request.session_id)
+                } else {
+                    Err(acp::Error::method_not_found())
+                };
+                match query {
+                    Ok(query) => {
+                        // Read-only and bounded by the provider, so shutdown
+                        // does not wait for it.
+                        std::thread::spawn(move || reply.respond_with_result(query()));
+                    }
+                    Err(error) => {
+                        let _ = reply.respond_with_error(error);
+                    }
+                }
             }
             Command::Manage(request, reply) => {
                 let result = if !initialized {

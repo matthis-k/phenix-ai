@@ -17,11 +17,12 @@ pub(crate) const NO_MODEL: ModelProblem =
     ModelProblem::new("This account cannot use this model. Choose another model.");
 // An app-specific limit has the same code, so do not claim that the plan is
 // empty or say when it resets.
-pub(crate) const PLAN_LIMIT: ModelProblem = ModelProblem::new(
+pub(crate) const PLAN_LIMIT: ModelProblem = ModelProblem::usage_limit(
     "ChatGPT reports a usage limit. It can apply to Phenix alone. See https://chatgpt.com/settings/usage",
 );
-const NO_CREDIT: ModelProblem =
-    ModelProblem::new("OpenAI reports that this account has no quota left (insufficient_quota).");
+const NO_CREDIT: ModelProblem = ModelProblem::usage_limit(
+    "OpenAI reports that this account has no quota left (insufficient_quota).",
+);
 const TOO_FAST: ModelProblem = ModelProblem::new(
     "OpenAI reports too many requests (rate_limit_exceeded). Wait a minute, then send again.",
 );
