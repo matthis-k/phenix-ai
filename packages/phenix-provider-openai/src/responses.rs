@@ -64,6 +64,8 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
 pub(super) enum Event {
     Ignore,
     Delta(String),
+    /// One finished output item.
+    Item(Value),
     Complete {
         call: Option<WireCall>,
         reasoning: Vec<Value>,
@@ -71,9 +73,11 @@ pub(super) enum Event {
     },
 }
 
-/// Stream text immediately. Only the authoritative completed output can
-/// trigger a tool. Partial arguments, failures and unsupported tools cannot.
-pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
+/// Stream text immediately. Only a completed response can trigger a tool.
+/// Plan inference may complete without repeating its output, so `items` holds
+/// what the stream finished before. Partial arguments, failures and
+/// unsupported tools cannot.
+pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Failure> {
     let unreadable = |what: &str| Failure::from(problem::unreadable(what));
     let frame: Value = serde_json::from_str(data).map_err(|_| unreadable("event"))?;
     let kind = frame["type"]
@@ -88,6 +92,7 @@ pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
                     .into(),
             ));
         }
+        "response.output_item.done" => return Ok(Event::Item(frame["item"].clone())),
         "response.completed" => {}
         "response.failed" | "response.incomplete" | "response.cancelled" | "error" => {
             // Failed responses nest the error; `error` events carry it directly.
@@ -112,10 +117,12 @@ pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
     let mut call = None;
     let mut reasoning = vec![];
     let mut final_text = String::new();
-    for item in response["output"]
-        .as_array()
-        .ok_or_else(|| unreadable("output"))?
-    {
+    let output = match &response["output"] {
+        Value::Array(output) if !output.is_empty() => output,
+        Value::Array(_) | Value::Null => items,
+        _ => return Err(unreadable("output")),
+    };
+    for item in output {
         match item["type"].as_str() {
             Some("function_call") if call.is_none() && item["namespace"] == NAMESPACE => {
                 let field = |key: &str| {
@@ -189,19 +196,19 @@ mod tests {
                 .to_string()
         };
         assert!(matches!(
-            event(&terminal(json!([call])), "").unwrap(),
+            event(&terminal(json!([call])), "", &[]).unwrap(),
             Event::Complete { call: Some(_), .. }
         ));
-        assert!(event(&terminal(json!([call, call])), "").is_err());
-        assert!(event(&terminal(json!([call])), "omitted text").is_err());
+        assert!(event(&terminal(json!([call, call])), "", &[]).is_err());
+        assert!(event(&terminal(json!([call])), "omitted text", &[]).is_err());
         let mut forged = call;
         forged["namespace"] = json!("other");
-        assert!(event(&terminal(json!([forged])), "").is_err());
+        assert!(event(&terminal(json!([forged])), "", &[]).is_err());
         for kind in ["response.failed", "response.incomplete", "error"] {
-            assert!(event(&json!({"type":kind}).to_string(), "").is_err());
+            assert!(event(&json!({"type":kind}).to_string(), "", &[]).is_err());
         }
         assert!(matches!(
-            event(r#"{"type":"keepalive"}"#, ""),
+            event(r#"{"type":"keepalive"}"#, "", &[]),
             Ok(Event::Ignore)
         ));
     }
@@ -215,13 +222,35 @@ mod tests {
             json!({"type":"error","error":limit}),
             json!({"type":"error","code":limit["code"]}),
         ] {
-            let error = event(&frame.to_string(), "").err().unwrap();
-            assert_eq!(ModelProblem::from_error(&error), Some(&problem::LIMITED));
+            let error = event(&frame.to_string(), "", &[]).err().unwrap();
+            assert_eq!(ModelProblem::from_error(&error), Some(&problem::PLAN_LIMIT));
         }
         let unknown = json!({"type":"response.failed","response":{"error":{"code":"odd_code","message":"secret prose"}}});
-        let error = event(&unknown.to_string(), "").err().unwrap();
+        let error = event(&unknown.to_string(), "", &[]).err().unwrap();
         let shown = ModelProblem::from_error(&error).unwrap().message();
         assert!(shown.contains("response.failed, odd_code"), "{shown}");
         assert!(!shown.contains("secret"));
+    }
+
+    #[test]
+    fn a_completed_response_may_rely_on_its_streamed_items() {
+        let message = json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":"ok"}]});
+        let done = json!({"type":"response.output_item.done","item":message}).to_string();
+        let Ok(Event::Item(item)) = event(&done, "ok", &[]) else {
+            panic!("missing item")
+        };
+        for response in [
+            json!({"status":"completed","output":[]}),
+            json!({"status":"completed"}),
+        ] {
+            let end = json!({"type":"response.completed","response":response}).to_string();
+            assert!(matches!(
+                event(&end, "ok", std::slice::from_ref(&item)),
+                Ok(Event::Complete { call: None, .. })
+            ));
+            assert!(event(&end, "other", std::slice::from_ref(&item)).is_err());
+            assert!(event(&end, "ok", &[]).is_err());
+        }
     }
 }

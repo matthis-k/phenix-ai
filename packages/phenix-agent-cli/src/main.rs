@@ -933,7 +933,7 @@ mod tests {
         assert!(!super::upstream_unavailable(&Failure::application_message(
             "HTTP status 503"
         )));
-        let malformed = Failure::external("remote failed", Error::<Failure>::ContentType);
+        let malformed = Failure::external("remote failed", Error::<Failure>::ContentType(None));
         assert!(!super::upstream_unavailable(&malformed));
         let cleanup = unavailable.with_cleanup(Failure::application_message("cleanup failed"));
         assert!(!super::upstream_unavailable(&cleanup));
